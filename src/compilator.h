@@ -1,7 +1,7 @@
 // Spectra3D Script - standalone compiler (compilator)
-// Generates a TRUE standalone PE32+ .exe with no external dependencies.
-// Reads .sps, compiles to bytecode, generates x86-64 machine code VM,
-// embeds bytecode in .data section, writes .exe directly (no gcc, no linker).
+// Generates a standalone PE32+ .exe: compiles .sps to bytecode, embeds it
+// in a Windows executable with an x86-64 VM interpreter in machine code.
+// No gcc, no DLLs, no runtime dependencies at execution time.
 #ifndef SPS_COMPILATOR_H
 #define SPS_COMPILATOR_H
 
