@@ -6,10 +6,13 @@
     { "include": "#comments" },
     { "include": "#strings" },
     { "include": "#numbers" },
+    { "include": "#modules" },
     { "include": "#keywords" },
+    { "include": "#types" },
     { "include": "#functions" },
     { "include": "#operators" },
-    { "include": "#punctuation" }
+    { "include": "#punctuation" },
+    { "include": "#variables" }
   ],
   "repository": {
     "comments": {
@@ -101,16 +104,16 @@
     "keywords": {
       "patterns": [
         {
-          "name": "keyword.control.sps",
-          "match": "\\b(if|elif|else|while|for|in|break|continue|return|try|catch|import|as)\\b"
+          "name": "keyword.control.flow.sps",
+          "match": "\\b(if|elif|else|while|for|in|break|continue|return|try|catch)\\b"
+        },
+        {
+          "name": "keyword.control.import.sps",
+          "match": "\\b(import|as)\\b"
         },
         {
           "name": "keyword.declaration.sps",
           "match": "\\b(let|var|def|class|struct)\\b"
-        },
-        {
-          "name": "support.type.sps",
-          "match": "\\b(int|float|double|str|string|bool|list|dict)\\b(?=\\s+[A-Za-z_])"
         },
         {
           "name": "keyword.operator.logical.sps",
@@ -119,6 +122,30 @@
         {
           "name": "constant.language.sps",
           "match": "\\b(true|false|nil)\\b"
+        }
+      ]
+    },
+    "modules": {
+      "patterns": [
+        {
+          "name": "support.module.sps",
+          "match": "\\bimport\\s+[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*"
+        },
+        {
+          "name": "support.module.sps",
+          "match": "(?<=as\\s+)[A-Za-z_][A-Za-z0-9_]*"
+        },
+        {
+          "name": "support.module.method.sps",
+          "match": "(?<=\\.)[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.sps",
+          "match": "\\b(int|float|double|str|string|bool|list|dict)\\b(?=\\s+[A-Za-z_])"
         }
       ]
     },
@@ -134,7 +161,15 @@
         },
         {
           "name": "support.function.method.sps",
-          "match": "\\b(upper|lower|strip|split|replace|find|startswith|endswith|contains|count|isdigit|isalpha|isspace|append|pop|insert|remove|index|reverse|sort|clear|join|get|has|keys|values|items)\\b(?=\\s*\\()"
+          "match": "\\b(upper|lower|strip|split|replace|find|startswith|endswith|contains|count|isdigit|isalpha|isspace|append|pop|insert|remove|index|reverse|sort|clear|join|get|has|keys|values|items|color|colour)\\b(?=\\s*\\()"
+        }
+      ]
+    },
+    "variables": {
+      "patterns": [
+        {
+          "name": "variable.parameter.sps",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b(?=\\s*=|:)"
         }
       ]
     },
