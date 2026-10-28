@@ -7,13 +7,6 @@
 #define ARENA_DEFAULT_BLOCK (64u * 1024u)
 #define ARENA_ALIGN         16u
 
-struct ArenaBlock {
-    ArenaBlock* next;
-    size_t used;
-    size_t capacity;
-    char*  data;
-};
-
 static void arena_out_of_memory(void) {
     fprintf(stderr, "sps: out of memory\n");
     exit(1);

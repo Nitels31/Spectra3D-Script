@@ -7,7 +7,12 @@
 
 #include <stddef.h>
 
-typedef struct ArenaBlock ArenaBlock;
+typedef struct ArenaBlock {
+    struct ArenaBlock* next;
+    size_t      used;
+    size_t      capacity;
+    char*       data;
+} ArenaBlock;
 
 typedef struct {
     ArenaBlock* head;
