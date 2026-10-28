@@ -15,6 +15,12 @@ typedef void (*SpsCompileErrorHandler)(void* user, int line, const char* message
 // when the source code contains an error.
 bool compiler_compile(Program* program, VM* vm, Node* ast, const char* file_name);
 
+// Dumps bytecode of a function prototype for debugging / --dump.
+void compiler_dump_bytecode(FunctionProto* proto);
+
+// Runs the peephole pass on a function prototype (for testing).
+void peephole(FunctionProto* proto);
+
 // The same, but the errors are reported to the host instead of the console.
 bool compiler_compile_ex(Program* program, VM* vm, Node* ast, const char* file_name,
                          SpsCompileErrorHandler on_error, void* user);

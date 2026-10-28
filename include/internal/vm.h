@@ -7,9 +7,10 @@
 #include <setjmp.h>
 
 #define VM_STACK_MAX         (1u << 16)  // operand stack
-#define VM_FRAME_ARENA_MAX   (1u << 18)  // local slots of all active frames
-#define VM_FRAME_MAX         2048
-#define VM_HANDLER_MAX       256
+#define VM_STACK_HEADROOM    256         // headroom for opcode growth
+#define VM_FRAME_ARENA_INIT   (1u << 16)  // initial local slots capacity
+#define VM_FRAME_INIT         256         // initial frame capacity
+#define VM_HANDLER_INIT       64          // initial handler capacity
 
 typedef struct {
     ObjClosure* closure;
@@ -47,8 +48,10 @@ struct VM {
     int          stack_top;
     Value*       frame_arena;  // arena for the local slots of every frame
     size_t       arena_top;    // used part of the arena
+    size_t       arena_cap;    // total capacity of frame arena
     CallFrame*   frames;
     int          frame_count;
+    int          frame_cap;
     ErrorHandler* handlers;    // the active try blocks
     int          handler_count;
     int          handler_cap;
@@ -73,12 +76,14 @@ struct VM {
     SpsVmErrorHandler error_handler;
     void*        error_user;
     bool         has_error;
+    int          no_ex_depth;   // nesting depth of --ex (no binary exception) blocks
 };
 
 VM*   vm_new(Program* program);
 void  vm_free(VM* vm);
 void  vm_init_globals(VM* vm);
-Value vm_run(VM* vm);
+Value  vm_run(VM* vm);
+double arg_number(VM* vm, Value value, const char* function);
 
 // Registers a native function. The index of the function is used by the
 // bytecode, so the natives have to be registered before the compilation.
@@ -91,5 +96,6 @@ bool  vm_call_value(VM* vm, Value callee, int argc, Value* args, Value* out);
 
 void  vm_runtime_error(VM* vm, int line, const char* fmt, ...);
 void  vm_print_stats(VM* vm);
+void  sps_testtime_report(void);
 
 #endif /* SPS_VM_H */

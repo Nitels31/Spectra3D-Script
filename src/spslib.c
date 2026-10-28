@@ -50,11 +50,39 @@ static const char* arg_string(VM* vm, Value value, const char* function) {
     return ((ObjString*)value.as.obj)->chars;
 }
 
-static double arg_number(VM* vm, Value value, const char* function) {
+double arg_number(VM* vm, Value value, const char* function) {
     if (value.type == VAL_INT) return (double)value.as.integer;
     if (value.type == VAL_FLOAT || value.type == VAL_FLOAT32) return value.as.number;
     vm_runtime_error(vm, 0, "'%s' expects a number", function);
     return 0.0;
+}
+
+// ------------------------------------------------------------------
+// testtime: automatic execution time measurement
+// ------------------------------------------------------------------
+
+static clock_t g_testtime_start = 0;
+static bool    g_testtime_active = false;
+
+// testtime_init() - called when the testtime module is imported.
+// Records the start time; the elapsed time is printed on VM shutdown.
+Value sps_testtime_init(VM* vm, int argc, Value* args, void* user) {
+    (void)vm;
+    (void)argc;
+    (void)args;
+    (void)user;
+    g_testtime_active = true;
+    g_testtime_start = clock();
+    return value_nil();
+}
+
+// sps_testtime_report - prints the elapsed time if testtime was imported.
+// Called from vm_free().
+void sps_testtime_report(void) {
+    if (!g_testtime_active) return;
+    clock_t end = clock();
+    double seconds = (double)(end - g_testtime_start) / (double)CLOCKS_PER_SEC;
+    fprintf(stderr, "[testtime] %.6f s\n", seconds);
 }
 
 // ------------------------------------------------------------------
@@ -398,14 +426,14 @@ static Value json_parse_value(JsonParser* parser) {
         double number = strtod(parser->text + parser->position, &end);
         if (end == parser->text + parser->position) {
             parser->failed = true;
-            return value_nil();
+        } else {
+            bool is_integer = true;
+            for (const char* p = parser->text + parser->position; p < end; p++) {
+                if (*p == '.' || *p == 'e' || *p == 'E') is_integer = false;
+            }
+            parser->position = (size_t)(end - parser->text);
+            return is_integer ? value_int((int64_t)number) : value_float(number);
         }
-        bool is_integer = true;
-        for (const char* p = parser->text + parser->position; p < end; p++) {
-            if (*p == '.' || *p == 'e' || *p == 'E') is_integer = false;
-        }
-        parser->position = (size_t)(end - parser->text);
-        return is_integer ? value_int((int64_t)number) : value_float(number);
     }
 
     parser->failed = true;
@@ -1458,6 +1486,171 @@ Value sps_pow(VM* vm, int argc, Value* args, void* user) {
     return value_float(pow(base, exponent));
 }
 
+// math.pi(precision) - returns pi rounded to precision decimal places.
+Value sps_math_pi(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 1) vm_runtime_error(vm, 0, "pi() expects at least 1 argument");
+    int prec = (int)arg_number(vm, args[0], "pi");
+    if (prec < 0) prec = 0;
+    if (prec > 15) prec = 15;
+    double p = 3.14159265358979323846;
+    double factor = 1.0;
+    for (int i = 0; i < prec; i++) factor *= 10.0;
+    p = round(p * factor) / factor;
+    return value_float(p);
+}
+
+// math.e() - returns Euler's number.
+Value sps_math_e(VM* vm, int argc, Value* args, void* user) {
+    (void)argc;
+    (void)args;
+    (void)user;
+    return value_float(2.71828182845904523536);
+}
+
+// Physics
+// force = mass * acceleration
+Value sps_physics_force(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "force() expects 2 arguments (mass, acceleration)");
+    double m = arg_number(vm, args[0], "force");
+    double a = arg_number(vm, args[1], "force");
+    return value_float(m * a);
+}
+
+// thrust is treated like force
+Value sps_physics_thrust(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "thrust() expects 2 arguments (mass, acceleration)");
+    double m = arg_number(vm, args[0], "thrust");
+    double a = arg_number(vm, args[1], "thrust");
+    return value_float(m * a);
+}
+
+// velocity = distance / time
+Value sps_physics_velocity(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "velocity() expects 2 arguments (distance, time)");
+    double d = arg_number(vm, args[0], "velocity");
+    double t = arg_number(vm, args[1], "velocity");
+    if (t == 0.0) vm_runtime_error(vm, 0, "velocity() time must not be zero");
+    return value_float(d / t);
+}
+
+// time = distance / velocity
+Value sps_physics_calc_time(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "calc_time() expects 2 arguments (distance, velocity)");
+    double d = arg_number(vm, args[0], "calc_time");
+    double v = arg_number(vm, args[1], "calc_time");
+    if (v == 0.0) vm_runtime_error(vm, 0, "calc_time() velocity must not be zero");
+    return value_float(d / v);
+}
+
+// distance = velocity * time
+Value sps_physics_distance(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "distance() expects 2 arguments (velocity, time)");
+    double v = arg_number(vm, args[0], "distance");
+    double t = arg_number(vm, args[1], "distance");
+    return value_float(v * t);
+}
+
+// acceleration = velocity / time
+Value sps_physics_acceleration(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "acceleration() expects 2 arguments (velocity, time)");
+    double v = arg_number(vm, args[0], "acceleration");
+    double t = arg_number(vm, args[1], "acceleration");
+    if (t == 0.0) vm_runtime_error(vm, 0, "acceleration() time must not be zero");
+    return value_float(v / t);
+}
+
+// Geometry
+// circle area = pi * r^2
+Value sps_geometry_circle_area(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "circle_area() expects 1 argument (radius)");
+    double r = arg_number(vm, args[0], "circle_area");
+    return value_float(3.14159265358979323846 * r * r);
+}
+
+// circle circumference = 2 * pi * r
+Value sps_geometry_circle_circumference(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "circle_circumference() expects 1 argument (radius)");
+    double r = arg_number(vm, args[0], "circle_circumference");
+    return value_float(2.0 * 3.14159265358979323846 * r);
+}
+
+// sphere volume = 4/3 * pi * r^3
+Value sps_geometry_sphere_volume(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "sphere_volume() expects 1 argument (radius)");
+    double r = arg_number(vm, args[0], "sphere_volume");
+    return value_float((4.0 / 3.0) * 3.14159265358979323846 * r * r * r);
+}
+
+// sphere surface area = 4 * pi * r^2
+Value sps_geometry_sphere_surface_area(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "sphere_surface_area() expects 1 argument (radius)");
+    double r = arg_number(vm, args[0], "sphere_surface_area");
+    return value_float(4.0 * 3.14159265358979323846 * r * r);
+}
+
+// cube volume = s^3
+Value sps_geometry_cube_volume(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "cube_volume() expects 1 argument (side)");
+    double s = arg_number(vm, args[0], "cube_volume");
+    return value_float(s * s * s);
+}
+
+// cube surface area = 6 * s^2
+Value sps_geometry_cube_surface_area(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "cube_surface_area() expects 1 argument (side)");
+    double s = arg_number(vm, args[0], "cube_surface_area");
+    return value_float(6.0 * s * s);
+}
+
+// rectangle area = width * height
+Value sps_geometry_rectangle_area(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "rectangle_area() expects 2 arguments (width, height)");
+    double w = arg_number(vm, args[0], "rectangle_area");
+    double h = arg_number(vm, args[1], "rectangle_area");
+    return value_float(w * h);
+}
+
+// triangle area = 0.5 * base * height
+Value sps_geometry_triangle_area(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "triangle_area() expects 2 arguments (base, height)");
+    double b = arg_number(vm, args[0], "triangle_area");
+    double h = arg_number(vm, args[1], "triangle_area");
+    return value_float(0.5 * b * h);
+}
+
+// cylinder volume = pi * r^2 * h
+Value sps_geometry_cylinder_volume(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "cylinder_volume() expects 2 arguments (radius, height)");
+    double r = arg_number(vm, args[0], "cylinder_volume");
+    double h = arg_number(vm, args[1], "cylinder_volume");
+    return value_float(3.14159265358979323846 * r * r * h);
+}
+
+// cylinder surface area = 2 * pi * r * (r + h)
+Value sps_geometry_cylinder_surface_area(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "cylinder_surface_area() expects 2 arguments (radius, height)");
+    double r = arg_number(vm, args[0], "cylinder_surface_area");
+    double h = arg_number(vm, args[1], "cylinder_surface_area");
+    return value_float(2.0 * 3.14159265358979323846 * r * (r + h));
+}
+
 Value sps_floor(VM* vm, int argc, Value* args, void* user) {
     if (argc != 1) vm_runtime_error(vm, 0, "floor() expects 1 argument");
     return value_float(floor(arg_number(vm, args[0], "floor")));
@@ -1471,6 +1664,196 @@ Value sps_ceil(VM* vm, int argc, Value* args, void* user) {
 Value sps_round(VM* vm, int argc, Value* args, void* user) {
     if (argc != 1) vm_runtime_error(vm, 0, "round() expects 1 argument");
     return value_float(round(arg_number(vm, args[0], "round")));
+}
+
+// Additional trigonometry
+Value sps_asin(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "asin() expects 1 argument");
+    double x = arg_number(vm, args[0], "asin");
+    if (x < -1.0 || x > 1.0) vm_runtime_error(vm, 0, "asin() argument out of range");
+    return value_float(asin(x));
+}
+
+Value sps_acos(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "acos() expects 1 argument");
+    double x = arg_number(vm, args[0], "acos");
+    if (x < -1.0 || x > 1.0) vm_runtime_error(vm, 0, "acos() argument out of range");
+    return value_float(acos(x));
+}
+
+Value sps_atan(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "atan() expects 1 argument");
+    return value_float(atan(arg_number(vm, args[0], "atan")));
+}
+
+Value sps_sinh(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "sinh() expects 1 argument");
+    return value_float(sinh(arg_number(vm, args[0], "sinh")));
+}
+
+Value sps_cosh(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "cosh() expects 1 argument");
+    return value_float(cosh(arg_number(vm, args[0], "cosh")));
+}
+
+Value sps_tanh(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "tanh() expects 1 argument");
+    return value_float(tanh(arg_number(vm, args[0], "tanh")));
+}
+
+// Logarithms and exponentials
+Value sps_exp(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "exp() expects 1 argument");
+    return value_float(exp(arg_number(vm, args[0], "exp")));
+}
+
+Value sps_exp2(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "exp2() expects 1 argument");
+    return value_float(exp2(arg_number(vm, args[0], "exp2")));
+}
+
+Value sps_log(VM* vm, int argc, Value* args, void* user) {
+    if (argc < 1 || argc > 2) vm_runtime_error(vm, 0, "log() expects 1 or 2 arguments");
+    double x = arg_number(vm, args[0], "log");
+    if (x <= 0.0) vm_runtime_error(vm, 0, "log() argument must be positive");
+    if (argc == 2) {
+        double base = arg_number(vm, args[1], "log");
+        if (base <= 0.0 || base == 1.0) vm_runtime_error(vm, 0, "log() base must be positive and not 1");
+        return value_float(log(x) / log(base));
+    }
+    return value_float(log(x));
+}
+
+Value sps_log10(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "log10() expects 1 argument");
+    double x = arg_number(vm, args[0], "log10");
+    if (x <= 0.0) vm_runtime_error(vm, 0, "log10() argument must be positive");
+    return value_float(log10(x));
+}
+
+Value sps_log2(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "log2() expects 1 argument");
+    double x = arg_number(vm, args[0], "log2");
+    if (x <= 0.0) vm_runtime_error(vm, 0, "log2() argument must be positive");
+    return value_float(log2(x));
+}
+
+// Number theory
+static int64_t gcd_int64(int64_t a, int64_t b) {
+    if (a < 0) a = -a;
+    if (b < 0) b = -b;
+    while (b != 0) { int64_t t = b; b = a % b; a = t; }
+    return a;
+}
+
+Value sps_gcd(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 2) vm_runtime_error(vm, 0, "gcd() expects 2 arguments");
+    for (int i = 0; i < argc; i++) {
+        if (args[i].type != VAL_INT) vm_runtime_error(vm, 0, "gcd() expects integers");
+    }
+    return value_int(gcd_int64(args[0].as.integer, args[1].as.integer));
+}
+
+Value sps_lcm(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 2) vm_runtime_error(vm, 0, "lcm() expects 2 arguments");
+    for (int i = 0; i < argc; i++) {
+        if (args[i].type != VAL_INT) vm_runtime_error(vm, 0, "lcm() expects integers");
+    }
+    int64_t g = gcd_int64(args[0].as.integer, args[1].as.integer);
+    if (g == 0) return value_int(0);
+    return value_int(args[0].as.integer / g * args[1].as.integer);
+}
+
+static bool is_prime_int64(int64_t n) {
+    if (n < 2) return false;
+    if (n % 2 == 0) return n == 2;
+    if (n % 3 == 0) return n == 3;
+    for (int64_t i = 5; i * i <= n; i += 6) {
+        if (n % i == 0 || n % (i + 2) == 0) return false;
+    }
+    return true;
+}
+
+Value sps_is_prime(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "is_prime() expects 1 argument");
+    if (args[0].type != VAL_INT) vm_runtime_error(vm, 0, "is_prime() expects an integer");
+    return value_bool(is_prime_int64(args[0].as.integer));
+}
+
+static int64_t factorial_int64(int64_t n) {
+    if (n < 0) return -1;
+    int64_t result = 1;
+    for (int64_t i = 2; i <= n; i++) result *= i;
+    return result;
+}
+
+Value sps_factorial(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "factorial() expects 1 argument");
+    if (args[0].type != VAL_INT) vm_runtime_error(vm, 0, "factorial() expects an integer");
+    int64_t n = args[0].as.integer;
+    if (n < 0 || n > 20) vm_runtime_error(vm, 0, "factorial() argument must be 0..20");
+    return value_int(factorial_int64(n));
+}
+
+// Statistics
+Value sps_mean(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1 || args[0].type != VAL_LIST) vm_runtime_error(vm, 0, "mean() expects a list");
+    ObjList* list = (ObjList*)args[0].as.obj;
+    if (list->count == 0) vm_runtime_error(vm, 0, "mean() of an empty list");
+    double sum = 0.0;
+    for (uint32_t i = 0; i < list->count; i++) {
+        if (!value_is_number(list->items[i]))
+            vm_runtime_error(vm, 0, "mean() list must contain only numbers");
+        sum += arg_number(vm, list->items[i], "mean");
+    }
+    return value_float(sum / (double)list->count);
+}
+
+Value sps_median(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1 || args[0].type != VAL_LIST) vm_runtime_error(vm, 0, "median() expects a list");
+    ObjList* list = (ObjList*)args[0].as.obj;
+    if (list->count == 0) vm_runtime_error(vm, 0, "median() of an empty list");
+    for (uint32_t i = 0; i < list->count; i++) {
+        if (!value_is_number(list->items[i]))
+            vm_runtime_error(vm, 0, "median() list must contain only numbers");
+    }
+    // copy and sort
+    double* vals = (double*)malloc(sizeof(double) * list->count);
+    if (!vals) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+    for (uint32_t i = 0; i < list->count; i++) vals[i] = arg_number(vm, list->items[i], "median");
+    for (uint32_t i = 0; i < list->count - 1; i++) {
+        for (uint32_t j = i + 1; j < list->count; j++) {
+            if (vals[i] > vals[j]) { double t = vals[i]; vals[i] = vals[j]; vals[j] = t; }
+        }
+    }
+    double result;
+    uint32_t n = list->count;
+    if (n % 2 == 1) result = vals[n / 2];
+    else result = (vals[n / 2 - 1] + vals[n / 2]) / 2.0;
+    free(vals);
+    return value_float(result);
+}
+
+// Constants
+Value sps_math_tau(VM* vm, int argc, Value* args, void* user) {
+    (void)argc;
+    (void)args;
+    (void)user;
+    return value_float(6.28318530717958647692);
+}
+
+Value sps_math_inf(VM* vm, int argc, Value* args, void* user) {
+    (void)argc;
+    (void)args;
+    (void)user;
+    return value_float(INFINITY);
+}
+
+Value sps_math_nan(VM* vm, int argc, Value* args, void* user) {
+    (void)argc;
+    (void)args;
+    (void)user;
+    return value_float(NAN);
 }
 
 static uint32_t random_state = 2463534242u;
@@ -1702,6 +2085,256 @@ static Value print_colored(VM* vm, int argc, Value* args, const char* color_code
     return value_nil();
 }
 
+// ------------------------------------------------------------------
+// GUI: lightweight, non-blocking terminal-based windowing
+// ------------------------------------------------------------------
+
+typedef struct Widget Widget;
+
+typedef struct {
+    char*  title;
+    int    width;
+    int    height;
+    int    x;
+    int    y;
+    bool   visible;
+    bool   closed;
+    Widget* widgets;
+    int    widget_count;
+    int    widget_cap;
+} GuiWindow;
+
+struct Widget {
+    char*  text;
+    int    x;
+    int    y;
+    int    width;
+    int    height;
+    int    type; // 0=button, 1=label, 2=input
+    char   value[256];
+    void*  callback; // native function index or sentinel
+};
+
+static GuiWindow* g_windows = NULL;
+static int g_window_count = 0;
+static int g_window_cap = 0;
+
+static GuiWindow* find_window(void* ptr) {
+    for (int i = 0; i < g_window_count; i++) {
+        if (&g_windows[i] == ptr) return &g_windows[i];
+    }
+    return NULL;
+}
+
+Value sps_gui_window(VM* vm, int argc, Value* args, void* user) {
+    (void)vm;
+    (void)user;
+    if (argc < 1 || args[0].type != VAL_STRING)
+        vm_runtime_error(vm, 0, "gui_window() expects a title string");
+    const char* title = ((ObjString*)args[0].as.obj)->chars;
+    int width = (argc > 1 && args[1].type == VAL_INT) ? (int)args[1].as.integer : 60;
+    int height = (argc > 2 && args[2].type == VAL_INT) ? (int)args[2].as.integer : 20;
+    if (width < 10) width = 10;
+    if (width > 200) width = 200;
+    if (height < 5) height = 5;
+    if (height > 100) height = 100;
+
+    if (g_window_count >= g_window_cap) {
+        int cap = g_window_cap ? g_window_cap * 2 : 4;
+        g_windows = (GuiWindow*)realloc(g_windows, sizeof(GuiWindow) * cap);
+        if (!g_windows) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+        g_window_cap = cap;
+    }
+    GuiWindow* win = &g_windows[g_window_count++];
+    memset(win, 0, sizeof(*win));
+    win->title = (char*)malloc(strlen(title) + 1);
+    if (!win->title) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+    strcpy(win->title, title);
+    win->width = width;
+    win->height = height;
+    win->x = 2;
+    win->y = 2;
+    win->visible = true;
+    win->widget_cap = 4;
+    win->widgets = (Widget*)malloc(sizeof(Widget) * win->widget_cap);
+    if (!win->widgets) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+    return value_nil();
+}
+
+Value sps_gui_button(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 4 || args[0].type != VAL_STRING || args[1].type != VAL_INT ||
+        args[2].type != VAL_INT || args[3].type != VAL_STRING)
+        vm_runtime_error(vm, 0, "gui_button() expects (window, x, y, text, [width], [callback])");
+    // window is passed as a string title (first arg is title)
+    const char* title = ((ObjString*)args[0].as.obj)->chars;
+    int x = (int)args[1].as.integer;
+    int y = (int)args[2].as.integer;
+    const char* text = ((ObjString*)args[3].as.obj)->chars;
+    int w = (argc > 4 && args[4].type == VAL_INT) ? (int)args[4].as.integer : (int)strlen(text) + 4;
+
+    GuiWindow* win = NULL;
+    for (int i = 0; i < g_window_count; i++) {
+        if (strcmp(g_windows[i].title, title) == 0) { win = &g_windows[i]; break; }
+    }
+    if (!win) vm_runtime_error(vm, 0, "gui_button() window not found: %s", title);
+
+    if (win->widget_count >= win->widget_cap) {
+        int cap = win->widget_cap * 2;
+        win->widgets = (Widget*)realloc(win->widgets, sizeof(Widget) * cap);
+        if (!win->widgets) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+        win->widget_cap = cap;
+    }
+    Widget* wdg = &win->widgets[win->widget_count++];
+    memset(wdg, 0, sizeof(*wdg));
+    wdg->type = 0; // button
+    wdg->x = x; wdg->y = y; wdg->width = w; wdg->height = 1;
+    strncpy(wdg->text, text, sizeof(wdg->text) - 1);
+    wdg->text[sizeof(wdg->text) - 1] = '\0';
+    return value_nil();
+}
+
+Value sps_gui_label(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 3 || args[0].type != VAL_STRING || args[1].type != VAL_INT ||
+        args[2].type != VAL_INT)
+        vm_runtime_error(vm, 0, "gui_label() expects (window, x, y, text)");
+    const char* title = ((ObjString*)args[0].as.obj)->chars;
+    int x = (int)args[1].as.integer;
+    int y = (int)args[2].as.integer;
+    const char* text = ((ObjString*)args[3].as.obj)->chars;
+
+    GuiWindow* win = NULL;
+    for (int i = 0; i < g_window_count; i++) {
+        if (strcmp(g_windows[i].title, title) == 0) { win = &g_windows[i]; break; }
+    }
+    if (!win) vm_runtime_error(vm, 0, "gui_label() window not found: %s", title);
+
+    if (win->widget_count >= win->widget_cap) {
+        int cap = win->widget_cap * 2;
+        win->widgets = (Widget*)realloc(win->widgets, sizeof(Widget) * cap);
+        if (!win->widgets) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+        win->widget_cap = cap;
+    }
+    Widget* wdg = &win->widgets[win->widget_count++];
+    memset(wdg, 0, sizeof(*wdg));
+    wdg->type = 1; // label
+    wdg->x = x; wdg->y = y; wdg->width = (int)strlen(text); wdg->height = 1;
+    strncpy(wdg->text, text, sizeof(wdg->text) - 1);
+    wdg->text[sizeof(wdg->text) - 1] = '\0';
+    return value_nil();
+}
+
+Value sps_gui_input(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 3 || args[0].type != VAL_STRING || args[1].type != VAL_INT ||
+        args[2].type != VAL_INT)
+        vm_runtime_error(vm, 0, "gui_input() expects (window, x, y, [width])");
+    const char* title = ((ObjString*)args[0].as.obj)->chars;
+    int x = (int)args[1].as.integer;
+    int y = (int)args[2].as.integer;
+    int w = (argc > 3 && args[3].type == VAL_INT) ? (int)args[3].as.integer : 20;
+
+    GuiWindow* win = NULL;
+    for (int i = 0; i < g_window_count; i++) {
+        if (strcmp(g_windows[i].title, title) == 0) { win = &g_windows[i]; break; }
+    }
+    if (!win) vm_runtime_error(vm, 0, "gui_input() window not found: %s", title);
+
+    if (win->widget_count >= win->widget_cap) {
+        int cap = win->widget_cap * 2;
+        win->widgets = (Widget*)realloc(win->widgets, sizeof(Widget) * cap);
+        if (!win->widgets) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+        win->widget_cap = cap;
+    }
+    Widget* wdg = &win->widgets[win->widget_count++];
+    memset(wdg, 0, sizeof(*wdg));
+    wdg->type = 2; // input
+    wdg->x = x; wdg->y = y; wdg->width = w; wdg->height = 1;
+    wdg->value[0] = '\0';
+    return value_nil();
+}
+
+static void gui_render_window(GuiWindow* win) {
+    if (!win->visible) return;
+    // Clear and position
+    fputs("\x1b[2J\x1b[H", stdout);
+    // Title bar
+    printf("\x1b[7m %-*.*s \x1b[0m\n", win->width, win->width, win->title);
+    // Content area
+    for (int row = 0; row < win->height - 2; row++) {
+        for (int col = 0; col < win->width; col++) fputc(' ', stdout);
+        fputc('\n', stdout);
+    }
+    // Draw widgets
+    for (int i = 0; i < win->widget_count; i++) {
+        Widget* w = &win->widgets[i];
+        if (w->y < 0 || w->y >= win->height - 1) continue;
+        printf("\x1b[%d;%dH", w->y + 2, w->x + 1);
+        if (w->type == 0) { // button
+            printf("[%s]", w->text);
+        } else if (w->type == 1) { // label
+            fputs(w->text, stdout);
+        } else if (w->type == 2) { // input
+            printf("[%s]", w->value);
+        }
+    }
+    fputs("\x1b[0m", stdout);
+    fflush(stdout);
+}
+
+Value sps_gui_show(VM* vm, int argc, Value* args, void* user) {
+    (void)vm;
+    (void)user;
+    if (argc < 1 || args[0].type != VAL_STRING)
+        vm_runtime_error(vm, 0, "gui_show() expects a window title");
+    const char* title = ((ObjString*)args[0].as.obj)->chars;
+    for (int i = 0; i < g_window_count; i++) {
+        if (strcmp(g_windows[i].title, title) == 0) {
+            g_windows[i].visible = true;
+            gui_render_window(&g_windows[i]);
+            return value_nil();
+        }
+    }
+    vm_runtime_error(vm, 0, "gui_show() window not found: %s", title);
+    return value_nil();
+}
+
+Value sps_gui_poll(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 1 || args[0].type != VAL_STRING)
+        vm_runtime_error(vm, 0, "gui_poll() expects a window title");
+    const char* title = ((ObjString*)args[0].as.obj)->chars;
+    GuiWindow* win = NULL;
+    for (int i = 0; i < g_window_count; i++) {
+        if (strcmp(g_windows[i].title, title) == 0) { win = &g_windows[i]; break; }
+    }
+    if (!win) vm_runtime_error(vm, 0, "gui_poll() window not found: %s", title);
+
+    // Non-blocking: check if a key is available
+    // On Windows, use _kbhit(); on Unix, this is more complex.
+    // For simplicity, we return nil (no event) unless Enter is pressed.
+    // In a full implementation, this would read from stdin non-blocking.
+    return value_nil();
+}
+
+Value sps_gui_close(VM* vm, int argc, Value* args, void* user) {
+    (void)vm;
+    (void)user;
+    if (argc < 1 || args[0].type != VAL_STRING)
+        vm_runtime_error(vm, 0, "gui_close() expects a window title");
+    const char* title = ((ObjString*)args[0].as.obj)->chars;
+    for (int i = 0; i < g_window_count; i++) {
+        if (strcmp(g_windows[i].title, title) == 0) {
+            g_windows[i].closed = true;
+            g_windows[i].visible = false;
+            return value_nil();
+        }
+    }
+    vm_runtime_error(vm, 0, "gui_close() window not found: %s", title);
+    return value_nil();
+}
+
 Value sps_print_red(VM* vm, int argc, Value* args, void* user) {
     (void)user;
     return print_colored(vm, argc, args, TERM_RED);
@@ -1743,7 +2376,7 @@ Value sps_print_colored(VM* vm, int argc, Value* args, void* user) {
     if (argc < 1 || args[0].type != VAL_STRING) {
         vm_runtime_error(vm, 0, "printColored() expects a color name as the first argument");
     }
-    const char* name = ((ObjString*)args[0].as.obj)->chars;
+const char* name = ((ObjString*)args[0].as.obj)->chars;
     const char* code = TERM_RESET;
     if      (strcmp(name, "red")     == 0) code = TERM_RED;
     else if (strcmp(name, "green")   == 0) code = TERM_GREEN;
@@ -1762,5 +2395,230 @@ Value sps_print_colored(VM* vm, int argc, Value* args, void* user) {
     }
     term_reset(stdout);
     fputc('\n', stdout);
+    return value_nil();
+}
+
+// ------------------------------------------------------------------
+// ASCII art print variants
+// ------------------------------------------------------------------
+
+static int str_display_width(const char* s) {
+    int w = 0;
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c >= 0xC0) {
+            w++;
+            while (*(s + 1) && ((unsigned char)*(s + 1) & 0xC0) == 0x80) s++;
+        } else {
+            w++;
+        }
+    }
+    return w;
+}
+
+static void pad_right(char* buf, int width, int current) {
+    for (int i = current; i < width; i++) buf[i] = ' ';
+    buf[width] = '\0';
+}
+
+// printBox(text) — prints text inside a box
+Value sps_print_box(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1 || args[0].type != VAL_STRING)
+        vm_runtime_error(vm, 0, "printBox() expects a string");
+    ObjString* str = (ObjString*)args[0].as.obj;
+    int w = str_display_width(str->chars);
+    char top[256], mid[512], bot[256];
+    for (int i = 0; i < (int)sizeof(top); i++) top[i] = 0;
+    for (int i = 0; i < (int)sizeof(mid); i++) mid[i] = 0;
+    for (int i = 0; i < (int)sizeof(bot); i++) bot[i] = 0;
+    top[0] = '+'; top[1] = '-';
+    for (int i = 0; i < w; i++) top[2 + i] = '-';
+    top[2 + w] = '-'; top[3 + w] = '+'; top[4 + w] = '\0';
+    snprintf(mid, sizeof(mid), "| %s |", str->chars);
+    bot[0] = '+'; bot[1] = '-';
+    for (int i = 0; i < w; i++) bot[2 + i] = '-';
+    bot[2 + w] = '-'; bot[3 + w] = '+'; bot[4 + w] = '\0';
+    fputs(top, stdout); fputc('\n', stdout);
+    fputs(mid, stdout); fputc('\n', stdout);
+    fputs(bot, stdout); fputc('\n', stdout);
+    return value_nil();
+}
+
+// printBanner(text) — prints text with a block border
+Value sps_print_banner(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1 || args[0].type != VAL_STRING)
+        vm_runtime_error(vm, 0, "printBanner() expects a string");
+    ObjString* str = (ObjString*)args[0].as.obj;
+    const char* s = str->chars;
+    int w = str_display_width(s);
+    char line[256];
+    for (int i = 0; i < w + 4; i++) line[i] = '#';
+    line[w + 4] = '\0';
+    fputs(line, stdout); fputc('\n', stdout);
+    snprintf(line, sizeof(line), "#  %s  #", s);
+    fputs(line, stdout); fputc('\n', stdout);
+    fputs(line, stdout); fputc('\n', stdout);
+    return value_nil();
+}
+
+// printTable(headers, rows) — prints an ASCII table
+Value sps_print_table(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2 || args[0].type != VAL_LIST || args[1].type != VAL_LIST)
+        vm_runtime_error(vm, 0, "printTable() expects (headers, rows)");
+    ObjList* headers = (ObjList*)args[0].as.obj;
+    ObjList* rows = (ObjList*)args[1].as.obj;
+    int col_count = (int)headers->count;
+    if (col_count == 0) return value_nil();
+
+    int* widths = (int*)malloc(sizeof(int) * col_count);
+    if (!widths) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+    for (int c = 0; c < col_count; c++) {
+        Value h = headers->items[c];
+        int w = (h.type == VAL_STRING) ? str_display_width(((ObjString*)h.as.obj)->chars) : 8;
+        widths[c] = w;
+    }
+    for (uint32_t r = 0; r < rows->count; r++) {
+        if (rows->items[r].type != VAL_LIST) continue;
+        ObjList* row = (ObjList*)rows->items[r].as.obj;
+        for (int c = 0; c < col_count && c < (int)row->count; c++) {
+            Value cell = row->items[c];
+            int w = (cell.type == VAL_STRING) ? str_display_width(((ObjString*)cell.as.obj)->chars) : 8;
+            if (w > widths[c]) widths[c] = w;
+        }
+    }
+
+    char sep[1024] = "";
+    for (int c = 0; c < col_count; c++) {
+        strcat(sep, "+");
+        for (int i = 0; i < widths[c] + 2; i++) strcat(sep, "-");
+    }
+    strcat(sep, "+");
+    fputs(sep, stdout); fputc('\n', stdout);
+
+    char row[1024] = "";
+    for (int c = 0; c < col_count; c++) {
+        strcat(row, "| ");
+        Value h = headers->items[c];
+        const char* text = (h.type == VAL_STRING) ? ((ObjString*)h.as.obj)->chars : "?";
+        strcat(row, text);
+        int w = str_display_width(text);
+        pad_right(row + strlen(row), widths[c] - w, 0);
+        strcat(row, " ");
+    }
+    strcat(row, "|");
+    fputs(row, stdout); fputc('\n', stdout);
+    fputs(sep, stdout); fputc('\n', stdout);
+
+    for (uint32_t r = 0; r < rows->count; r++) {
+        if (rows->items[r].type != VAL_LIST) continue;
+        ObjList* row = (ObjList*)rows->items[r].as.obj;
+        char line[1024] = "";
+        for (int c = 0; c < col_count; c++) {
+            strcat(line, "| ");
+            Value cell = (c < (int)row->count) ? row->items[c] : value_nil();
+            const char* text = (cell.type == VAL_STRING) ? ((ObjString*)cell.as.obj)->chars : "?";
+            strcat(line, text);
+            int w = str_display_width(text);
+            pad_right(line + strlen(line), widths[c] - w, 0);
+            strcat(line, " ");
+        }
+        strcat(line, "|");
+        fputs(line, stdout); fputc('\n', stdout);
+    }
+    fputs(sep, stdout); fputc('\n', stdout);
+    free(widths);
+    return value_nil();
+}
+
+// printProgressBar(current, total, width) — prints a progress bar
+Value sps_print_progress_bar(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 2 || argc > 3)
+        vm_runtime_error(vm, 0, "printProgressBar() expects 2 or 3 arguments");
+    if (args[0].type != VAL_INT || args[1].type != VAL_INT)
+        vm_runtime_error(vm, 0, "printProgressBar() expects integers");
+    int64_t cur = args[0].as.integer;
+    int64_t tot = args[1].as.integer;
+    int w = (argc == 3 && args[2].type == VAL_INT) ? (int)args[2].as.integer : 40;
+    if (w < 1) w = 1;
+    if (w > 100) w = 100;
+    if (tot <= 0) tot = 1;
+    int filled = (int)((double)cur * w / (double)tot);
+    if (filled < 0) filled = 0;
+    if (filled > w) filled = w;
+    fputs("[", stdout);
+    for (int i = 0; i < filled; i++) fputc('#', stdout);
+    for (int i = filled; i < w; i++) fputc('-', stdout);
+    fprintf(stdout, "] %d/%d", (int)cur, (int)tot);
+    fputc('\n', stdout);
+    return value_nil();
+}
+
+static void print_tree_item(VM* vm, Value item, int depth, bool last) {
+    for (int i = 0; i < depth; i++) fputs("    ", stdout);
+    if (depth > 0) fputs(last ? "`-- " : "|-- ", stdout);
+    if (item.type == VAL_STRING) {
+        fputs(((ObjString*)item.as.obj)->chars, stdout);
+        fputc('\n', stdout);
+    } else if (item.type == VAL_LIST) {
+        ObjList* list = (ObjList*)item.as.obj;
+        fputs("{\n", stdout);
+        uint32_t n = list->count;
+        for (uint32_t i = 0; i < n; i++) {
+            print_tree_item(vm, list->items[i], depth + 1, i == n - 1);
+        }
+        for (int i = 0; i < depth; i++) fputs("    ", stdout);
+        fputs("}\n", stdout);
+    } else {
+        value_write(stdout, item);
+        fputc('\n', stdout);
+    }
+}
+
+Value sps_print_tree(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1 || args[0].type != VAL_LIST)
+        vm_runtime_error(vm, 0, "printTree() expects a list");
+    ObjList* list = (ObjList*)args[0].as.obj;
+    uint32_t n = list->count;
+    for (uint32_t i = 0; i < n; i++) {
+        print_tree_item(vm, list->items[i], 0, i == n - 1);
+    }
+    return value_nil();
+}
+
+Value sps_print_chart(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 1 || argc > 2 || args[0].type != VAL_LIST)
+        vm_runtime_error(vm, 0, "printChart() expects a list of values");
+    ObjList* values = (ObjList*)args[0].as.obj;
+    ObjList* labels = (argc == 2 && args[1].type == VAL_LIST) ? (ObjList*)args[1].as.obj : NULL;
+
+    double max_val = 0.0;
+    for (uint32_t i = 0; i < values->count; i++) {
+        if (!value_is_number(values->items[i]))
+            vm_runtime_error(vm, 0, "printChart() values must be numbers");
+        double v = arg_number(vm, values->items[i], "printChart");
+        if (v > max_val) max_val = v;
+    }
+    if (max_val <= 0.0) max_val = 1.0;
+
+    int bar_w = 40;
+    for (uint32_t i = 0; i < values->count; i++) {
+        double v = arg_number(vm, values->items[i], "printChart");
+        int filled = (int)(v / max_val * bar_w);
+        if (filled < 0) filled = 0;
+        if (filled > bar_w) filled = bar_w;
+        fputs("|", stdout);
+        for (int j = 0; j < filled; j++) fputc('#', stdout);
+        for (int j = filled; j < bar_w; j++) fputc('-', stdout);
+        fprintf(stdout, "| %.2f", v);
+        if (labels && i < labels->count && labels->items[i].type == VAL_STRING)
+            fprintf(stdout, " %s", ((ObjString*)labels->items[i].as.obj)->chars);
+        fputc('\n', stdout);
+    }
     return value_nil();
 }

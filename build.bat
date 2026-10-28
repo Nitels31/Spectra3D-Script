@@ -4,7 +4,20 @@ set "CC=C:/msys64/ucrt64/bin/gcc.exe"
 set "CXX=C:/msys64/ucrt64/bin/g++.exe"
 set "MSYS_BIN=C:\msys64\ucrt64\bin"
 set "PATH=%MSYS_BIN%;%PATH%"
-set "CFLAGS=-std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-clobbered -static -Isrc -Iinclude"
+
+set "MODE=%~1"
+if "%MODE%"=="" set "MODE=release"
+
+if /i "%MODE%"=="debug" (
+    echo [mode] debug
+    set "CFLAGS=-std=c11 -O0 -g3 -DDEBUG -Wall -Wextra -Wno-unused-parameter -Wno-clobbered -static -Isrc -Iinclude"
+    set "CXXFLAGS=-std=c++17 -O0 -g3 -DDEBUG -Wall -Wextra -static -Iinclude"
+) else (
+    echo [mode] release
+    set "CFLAGS=-std=c11 -O3 -flto -march=native -fno-plt -Wall -Wextra -Wno-unused-parameter -Wno-clobbered -static -Isrc -Iinclude"
+    set "CXXFLAGS=-std=c++17 -O3 -flto -march=native -fno-plt -Wall -Wextra -static -Iinclude"
+)
+
 set "CORE=src/arena.c src/object.c src/dict.c src/methods.c src/spl.c src/spslib.c src/lexer.c src/parser.c src/compiler.c src/vm.c src/program.c src/builtins.c src/regex.c src/term.c"
 set "API=src/api/api_value.c src/api/api_context.c src/api/api_function.c src/api/api_class.c src/api/api_compiler.c src/api/api_version.c"
 
@@ -29,7 +42,7 @@ if errorlevel 1 exit /b 1
 del *.o objlist.txt
 
 echo [build] bin/spl_compat_test.exe
-"%CXX%" -std=c++17 -O2 -Wall -Wextra -Iinclude tests\spl_compat_test.cpp bin\libsps.a -o bin\spl_compat_test.exe
+"%CXX%" %CXXFLAGS% tests\spl_compat_test.cpp bin\libsps.a -o bin\spl_compat_test.exe
 if errorlevel 1 exit /b 1
 
 echo [build] ok

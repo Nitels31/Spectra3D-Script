@@ -42,6 +42,7 @@ typedef enum {
     OP_MUL,
     OP_DIV,
     OP_MOD,
+    OP_POW,
     OP_NEG,
     OP_NOT,
     OP_IN,            // [value, container] -> [bool]
@@ -73,6 +74,8 @@ typedef enum {
     OP_GET_INDEX_KEEP, // [obj, idx] -> [obj, idx, elem]
     OP_SET_INDEX,      // [obj, idx, val] -> [val]
     OP_LEN,            // [x] -> [len]
+    OP_NO_EX_BEGIN,    // disable binary exceptions for the following expression
+    OP_NO_EX_END,      // re-enable binary exceptions
     OP_COUNT           // number of opcodes
 } OpCode;
 
@@ -111,6 +114,7 @@ typedef struct FunctionProto {
     int           const_count;
     int           const_cap;
     UpvalueDesc*  upvalues;
+    bool          initialized;  // module top-level code already ran
 } FunctionProto;
 
 typedef struct {

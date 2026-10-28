@@ -1,6 +1,6 @@
 // Spectra3D Script - the compiler of the public API
 
-#include "api_internal.h"
+#include "internal/api_internal.h"
 #include "internal/compiler.h"
 #include "internal/parser.h"
 

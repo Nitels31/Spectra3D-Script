@@ -79,17 +79,82 @@ Value sps_cos(VM* vm, int argc, Value* args, void* user);
 Value sps_tan(VM* vm, int argc, Value* args, void* user);
 Value sps_atan2(VM* vm, int argc, Value* args, void* user);
 Value sps_pow(VM* vm, int argc, Value* args, void* user);
+Value sps_math_pi(VM* vm, int argc, Value* args, void* user);
+Value sps_math_e(VM* vm, int argc, Value* args, void* user);
+
+// physics
+Value sps_physics_force(VM* vm, int argc, Value* args, void* user);
+Value sps_physics_thrust(VM* vm, int argc, Value* args, void* user);
+Value sps_physics_velocity(VM* vm, int argc, Value* args, void* user);
+Value sps_physics_calc_time(VM* vm, int argc, Value* args, void* user);
+Value sps_physics_distance(VM* vm, int argc, Value* args, void* user);
+Value sps_physics_acceleration(VM* vm, int argc, Value* args, void* user);
+
+// geometry
+Value sps_geometry_circle_area(VM* vm, int argc, Value* args, void* user);
+Value sps_geometry_circle_circumference(VM* vm, int argc, Value* args, void* user);
+Value sps_geometry_sphere_volume(VM* vm, int argc, Value* args, void* user);
+Value sps_geometry_sphere_surface_area(VM* vm, int argc, Value* args, void* user);
+Value sps_geometry_cube_volume(VM* vm, int argc, Value* args, void* user);
+Value sps_geometry_cube_surface_area(VM* vm, int argc, Value* args, void* user);
+Value sps_geometry_rectangle_area(VM* vm, int argc, Value* args, void* user);
+Value sps_geometry_triangle_area(VM* vm, int argc, Value* args, void* user);
+Value sps_geometry_cylinder_volume(VM* vm, int argc, Value* args, void* user);
+Value sps_geometry_cylinder_surface_area(VM* vm, int argc, Value* args, void* user);
 Value sps_floor(VM* vm, int argc, Value* args, void* user);
 Value sps_ceil(VM* vm, int argc, Value* args, void* user);
 Value sps_round(VM* vm, int argc, Value* args, void* user);
+
+// trigonometry
+Value sps_asin(VM* vm, int argc, Value* args, void* user);
+Value sps_acos(VM* vm, int argc, Value* args, void* user);
+Value sps_atan(VM* vm, int argc, Value* args, void* user);
+Value sps_sinh(VM* vm, int argc, Value* args, void* user);
+Value sps_cosh(VM* vm, int argc, Value* args, void* user);
+Value sps_tanh(VM* vm, int argc, Value* args, void* user);
+
+// logarithms and exponentials
+Value sps_exp(VM* vm, int argc, Value* args, void* user);
+Value sps_exp2(VM* vm, int argc, Value* args, void* user);
+Value sps_log(VM* vm, int argc, Value* args, void* user);
+Value sps_log10(VM* vm, int argc, Value* args, void* user);
+Value sps_log2(VM* vm, int argc, Value* args, void* user);
+
+// number theory
+Value sps_gcd(VM* vm, int argc, Value* args, void* user);
+Value sps_lcm(VM* vm, int argc, Value* args, void* user);
+Value sps_is_prime(VM* vm, int argc, Value* args, void* user);
+Value sps_factorial(VM* vm, int argc, Value* args, void* user);
+
+// statistics
+Value sps_mean(VM* vm, int argc, Value* args, void* user);
+Value sps_median(VM* vm, int argc, Value* args, void* user);
+
+// constants
+Value sps_math_tau(VM* vm, int argc, Value* args, void* user);
+Value sps_math_inf(VM* vm, int argc, Value* args, void* user);
+Value sps_math_nan(VM* vm, int argc, Value* args, void* user);
+
 Value sps_random(VM* vm, int argc, Value* args, void* user);
 Value sps_random_range(VM* vm, int argc, Value* args, void* user);
+
+// testtime: automatic execution time measurement
+Value sps_testtime_init(VM* vm, int argc, Value* args, void* user);
+void  sps_testtime_report(void);
 
 // formatting: "{}", "{0}", "{name}" and the format specs like ":>10.2f"
 ObjString* sps_format_value(VM* vm, Value value, const char* spec, int spec_length);
 ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args, int argc);
 Value sps_builtin_format(VM* vm, int argc, Value* args, void* user);
 Value sps_method_format(VM* vm, int argc, Value* args, void* user);
+
+// ASCII art print variants
+Value sps_print_box(VM* vm, int argc, Value* args, void* user);
+Value sps_print_banner(VM* vm, int argc, Value* args, void* user);
+Value sps_print_table(VM* vm, int argc, Value* args, void* user);
+Value sps_print_progress_bar(VM* vm, int argc, Value* args, void* user);
+Value sps_print_tree(VM* vm, int argc, Value* args, void* user);
+Value sps_print_chart(VM* vm, int argc, Value* args, void* user);
 
 // colored print functions
 Value sps_print_red(VM* vm, int argc, Value* args, void* user);
@@ -100,5 +165,14 @@ Value sps_print_cyan(VM* vm, int argc, Value* args, void* user);
 Value sps_print_magenta(VM* vm, int argc, Value* args, void* user);
 Value sps_print_bold(VM* vm, int argc, Value* args, void* user);
 Value sps_print_colored(VM* vm, int argc, Value* args, void* user);
+
+// GUI: lightweight, non-blocking windowing (ANSI terminal-based)
+Value sps_gui_window(VM* vm, int argc, Value* args, void* user);
+Value sps_gui_button(VM* vm, int argc, Value* args, void* user);
+Value sps_gui_label(VM* vm, int argc, Value* args, void* user);
+Value sps_gui_input(VM* vm, int argc, Value* args, void* user);
+Value sps_gui_show(VM* vm, int argc, Value* args, void* user);
+Value sps_gui_poll(VM* vm, int argc, Value* args, void* user);
+Value sps_gui_close(VM* vm, int argc, Value* args, void* user);
 
 #endif /* SPS_STDLIB_H */

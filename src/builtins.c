@@ -20,7 +20,16 @@ static Value builtin_print(VM* vm, int argc, Value* args, void* user) {
 
 static Value builtin_len(VM* vm, int argc, Value* args, void* user) {
     if (argc != 1) vm_runtime_error(vm, 0, "len() expects exactly 1 argument");
-    if (args[0].type == VAL_STRING) return value_int(((ObjString*)args[0].as.obj)->len);
+    if (args[0].type == VAL_STRING) {
+        ObjString* str = (ObjString*)args[0].as.obj;
+        // count UTF-8 code points (not bytes)
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < str->len; i++) {
+            unsigned char c = (unsigned char)str->chars[i];
+            if (c < 0x80 || c >= 0xC0) count++; // lead byte of a UTF-8 sequence
+        }
+        return value_int(count);
+    }
     if (args[0].type == VAL_LIST) return value_int(((ObjList*)args[0].as.obj)->count);
     if (args[0].type == VAL_DICT) return value_int(((ObjDict*)args[0].as.obj)->count);
     vm_runtime_error(vm, 0, "len() is not supported for this type");
@@ -274,16 +283,56 @@ static Value builtin_ord(VM* vm, int argc, Value* args, void* user) {
         vm_runtime_error(vm, 0, "ord() expects a single character string");
     }
     ObjString* str = (ObjString*)args[0].as.obj;
-    if (str->len != 1) vm_runtime_error(vm, 0, "ord() expects a single character string");
-    return value_int((unsigned char)str->chars[0]);
+    if (str->len == 0) vm_runtime_error(vm, 0, "ord() expects a single character string");
+    // decode the first UTF-8 code point
+    unsigned char lead = (unsigned char)str->chars[0];
+    int64_t cp;
+    if (lead < 0x80) {
+        cp = lead;
+    } else if (lead < 0xE0 && str->len >= 2) {
+        cp = ((int64_t)(lead & 0x1F) << 6) | ((unsigned char)str->chars[1] & 0x3F);
+    } else if (lead < 0xF0 && str->len >= 3) {
+        cp = ((int64_t)(lead & 0x0F) << 12) |
+             ((int64_t)((unsigned char)str->chars[1] & 0x3F) << 6) |
+             ((int64_t)((unsigned char)str->chars[2] & 0x3F));
+    } else if (lead < 0xF8 && str->len >= 4) {
+        cp = ((int64_t)(lead & 0x07) << 18) |
+             ((int64_t)((unsigned char)str->chars[1] & 0x3F) << 12) |
+             ((int64_t)((unsigned char)str->chars[2] & 0x3F) << 6) |
+             ((int64_t)((unsigned char)str->chars[3] & 0x3F));
+    } else {
+        vm_runtime_error(vm, 0, "ord() invalid UTF-8 sequence");
+        return value_nil();
+    }
+    return value_int(cp);
 }
 
 static Value builtin_chr(VM* vm, int argc, Value* args, void* user) {
     if (argc != 1 || args[0].type != VAL_INT) {
         vm_runtime_error(vm, 0, "chr() expects a single integer");
     }
-    char c = (char)args[0].as.integer;
-    ObjString* result = string_new(vm, &c, 1);
+    int64_t cp = args[0].as.integer;
+    if (cp < 0 || cp > 0x10FFFF) {
+        vm_runtime_error(vm, 0, "chr() code point out of range");
+    }
+    char buffer[4];
+    int n = 0;
+    if (cp < 0x80) {
+        buffer[n++] = (char)cp;
+    } else if (cp < 0x800) {
+        buffer[n++] = (char)(0xC0 | (cp >> 6));
+        buffer[n++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        buffer[n++] = (char)(0xE0 | (cp >> 12));
+        buffer[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buffer[n++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        buffer[n++] = (char)(0xF0 | (cp >> 18));
+        buffer[n++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        buffer[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buffer[n++] = (char)(0x80 | (cp & 0x3F));
+    }
+    ObjString* result = string_new(vm, buffer, (size_t)n);
     return value_obj(&result->obj);
 }
 
@@ -380,11 +429,83 @@ const BuiltinDef SPS_BUILTINS[] = {
     { "floor",         sps_floor },
     { "ceil",          sps_ceil },
     { "round",         sps_round },
+
+    // additional trigonometry
+    { "asin",          sps_asin },
+    { "acos",          sps_acos },
+    { "atan",          sps_atan },
+    { "sinh",          sps_sinh },
+    { "cosh",          sps_cosh },
+    { "tanh",          sps_tanh },
+
+    // logarithms and exponentials
+    { "exp",           sps_exp },
+    { "exp2",          sps_exp2 },
+    { "log",           sps_log },
+    { "log10",         sps_log10 },
+    { "log2",          sps_log2 },
+
+    // number theory
+    { "gcd",           sps_gcd },
+    { "lcm",           sps_lcm },
+    { "is_prime",      sps_is_prime },
+    { "factorial",     sps_factorial },
+
+    // statistics
+    { "mean",          sps_mean },
+    { "median",        sps_median },
+
+    // constants
+    { "tau",           sps_math_tau },
+    { "inf",           sps_math_inf },
+    { "nan",           sps_math_nan },
+
     { "random",        sps_random },
     { "random_range",  sps_random_range },
 
     // formatting
     { "format",        sps_builtin_format },
+
+    // math constants
+    { "pi",           sps_math_pi },
+    { "e",            sps_math_e },
+
+    // physics
+    { "force",        sps_physics_force },
+    { "thrust",       sps_physics_thrust },
+    { "velocity",     sps_physics_velocity },
+    { "calc_time",    sps_physics_calc_time },
+    { "distance",     sps_physics_distance },
+    { "acceleration", sps_physics_acceleration },
+
+    // geometry
+    { "circle_area",         sps_geometry_circle_area },
+    { "circle_circumference", sps_geometry_circle_circumference },
+    { "sphere_volume",       sps_geometry_sphere_volume },
+    { "sphere_surface_area", sps_geometry_sphere_surface_area },
+    { "cube_volume",         sps_geometry_cube_volume },
+    { "cube_surface_area",   sps_geometry_cube_surface_area },
+    { "rectangle_area",      sps_geometry_rectangle_area },
+    { "triangle_area",       sps_geometry_triangle_area },
+    { "cylinder_volume",     sps_geometry_cylinder_volume },
+    { "cylinder_surface_area", sps_geometry_cylinder_surface_area },
+
+    // ASCII art print variants
+    { "printBox",        sps_print_box },
+    { "printBanner",     sps_print_banner },
+    { "printTable",      sps_print_table },
+    { "printProgressBar", sps_print_progress_bar },
+    { "printTree",       sps_print_tree },
+    { "printChart",      sps_print_chart },
+
+    // GUI
+    { "gui_window",   sps_gui_window },
+    { "gui_button",   sps_gui_button },
+    { "gui_label",    sps_gui_label },
+    { "gui_input",    sps_gui_input },
+    { "gui_show",     sps_gui_show },
+    { "gui_poll",     sps_gui_poll },
+    { "gui_close",    sps_gui_close },
 
     // colored output
     { "printRed",      sps_print_red },

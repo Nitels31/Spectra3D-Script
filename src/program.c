@@ -24,7 +24,7 @@ const char* const OP_NAMES[] = {
     "BITAND", "BITOR", "BITXOR", "SHL", "SHR",
     "JMP", "JMP_IF_FALSE", "JMP_IF_TRUE",
     "CALL", "METHOD", "METHOD_NAME", "ITER_INIT", "ITER_NEXT", "RETURN", "CLOSURE", "CLOSE_UPVAL", "LIST",
-    "DICT", "GET_INDEX", "GET_INDEX_KEEP", "SET_INDEX", "LEN"
+    "DICT", "GET_INDEX", "GET_INDEX_KEEP", "SET_INDEX", "LEN", "POW", "NO_EX_BEGIN", "NO_EX_END"
 };
 
 // the names must be in the same order as the opcode enum

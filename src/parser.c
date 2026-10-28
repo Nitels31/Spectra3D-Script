@@ -104,6 +104,7 @@ static Node* parse_bitor(Parser* parser);
 static Node* parse_bitxor(Parser* parser);
 static Node* parse_bitand(Parser* parser);
 static Node* parse_shift(Parser* parser);
+static Node* parse_pow(Parser* parser);
 static Node* parse_term(Parser* parser);
 static Node* parse_factor(Parser* parser);
 static Node* parse_unary(Parser* parser);
@@ -379,23 +380,39 @@ static Node* parse_statement(Parser* parser) {
     }
     if (check(parser, TK_IMPORT)) {
         advance(parser);
-        if (!check(parser, TK_STRING)) {
-            parse_error_at(parser, parser->current.line, "expected a file name after 'import'");
-        }
-        advance(parser);
-        Node* node = new_node(parser, ND_IMPORT);
-        node->str_val = copy_name(parser, parser->previous);
-        node->str_len = parser->previous.length;
-        if (match(parser, TK_AS)) {
-            if (!check(parser, TK_IDENT)) {
-                parse_error_at(parser, parser->current.line, "expected a name after 'as'");
-            }
+        if (check(parser, TK_STRING)) {
             advance(parser);
-            node->name = copy_name(parser, parser->previous);
-            node->name_len = parser->previous.length;
+            Node* node = new_node(parser, ND_IMPORT);
+            node->str_val = copy_name(parser, parser->previous);
+            node->str_len = parser->previous.length;
+            if (match(parser, TK_AS)) {
+                if (!check(parser, TK_IDENT)) {
+                    parse_error_at(parser, parser->current.line, "expected a name after 'as'");
+                }
+                advance(parser);
+                node->name = copy_name(parser, parser->previous);
+                node->name_len = parser->previous.length;
+            }
+            expect_semicolon(parser);
+            return node;
         }
-        expect_semicolon(parser);
-        return node;
+        if (check(parser, TK_IDENT)) {
+            advance(parser);
+            Node* node = new_node(parser, ND_IMPORT);
+            node->str_val = copy_name(parser, parser->previous);
+            node->str_len = parser->previous.length;
+            if (match(parser, TK_AS)) {
+                if (!check(parser, TK_IDENT)) {
+                    parse_error_at(parser, parser->current.line, "expected a name after 'as'");
+                }
+                advance(parser);
+                node->name = copy_name(parser, parser->previous);
+                node->name_len = parser->previous.length;
+            }
+            expect_semicolon(parser);
+            return node;
+        }
+        parse_error_at(parser, parser->current.line, "expected a file name after 'import'");
     }
     if (check(parser, TK_TRY)) {
         advance(parser);
@@ -569,6 +586,24 @@ static Node* parse_shift(Parser* parser) {
 static Node* parse_term(Parser* parser) {
     Node* left = parse_factor(parser);
     while (check(parser, TK_PLUS) || check(parser, TK_MINUS)) {
+        // --ex suffix: disable binary exceptions for the expression so far
+        if (check(parser, TK_MINUS)) {
+            Lexer saved = parser->lexer;
+            Token saved_cur = parser->current;
+            advance(parser);
+            if (check(parser, TK_MINUS)) {
+                advance(parser);
+                if (check(parser, TK_IDENT) && parser->current.length == 2 &&
+                    memcmp(parser->current.start, "ex", 2) == 0) {
+                    advance(parser);
+                    Node* node = new_node(parser, ND_NO_EX);
+                    node->left = left;
+                    return node;
+                }
+            }
+            parser->lexer = saved;
+            parser->current = saved_cur;
+        }
         TokenType op = parser->current.type;
         advance(parser);
         Node* node = new_node(parser, ND_BINARY);
@@ -580,8 +615,22 @@ static Node* parse_term(Parser* parser) {
     return left;
 }
 
-static Node* parse_factor(Parser* parser) {
+static Node* parse_pow(Parser* parser) {
+    // right-associative: 2 ** 3 ** 2 == 2 ** (3 ** 2)
     Node* left = parse_unary(parser);
+    if (check(parser, TK_POW)) {
+        advance(parser);
+        Node* node = new_node(parser, ND_BINARY);
+        node->op = TK_POW;
+        node->left = left;
+        node->right = parse_pow(parser);
+        return node;
+    }
+    return left;
+}
+
+static Node* parse_factor(Parser* parser) {
+    Node* left = parse_pow(parser);
     while (check(parser, TK_STAR) || check(parser, TK_SLASH) ||
            check(parser, TK_PERCENT)) {
         TokenType op = parser->current.type;
@@ -607,6 +656,37 @@ static Node* parse_unary(Parser* parser) {
     return parse_postfix(parser);
 }
 
+// Parses a single call argument. Detects "name = <ident>" pattern which marks
+// the call result to be assigned to the named variable (e.g. math.pi(8, name=p)).
+static Node* parse_call_arg(Parser* parser) {
+    if (check(parser, TK_IDENT)) {
+        // Save state in case the "name = <ident>" pattern doesn't match.
+        Lexer saved_lexer = parser->lexer;
+        Token saved_current = parser->current;
+
+        Token name_tok = parser->current;
+        if (name_tok.length == 4 && memcmp(name_tok.start, "name", 4) == 0) {
+            advance(parser); // consume "name"
+            if (check(parser, TK_EQ)) {
+                advance(parser); // consume "="
+                if (check(parser, TK_IDENT)) {
+                    Token var_tok = parser->current;
+                    advance(parser); // consume variable name
+                    Node* arg = new_node(parser, ND_CALL_ARG);
+                    arg->name = arena_strndup(parser->arena, var_tok.start, (size_t)var_tok.length);
+                    arg->name_len = var_tok.length;
+                    arg->line = var_tok.line;
+                    return arg;
+                }
+            }
+        }
+        // Pattern didn't match: restore and fall back to a normal expression.
+        parser->lexer = saved_lexer;
+        parser->current = saved_current;
+    }
+    return parse_expression(parser);
+}
+
 static Node* parse_postfix(Parser* parser) {
     Node* expr = parse_primary(parser);
 
@@ -617,7 +697,7 @@ static Node* parse_postfix(Parser* parser) {
             call->left = expr;
             if (!check(parser, TK_RPAREN)) {
                 do {
-                    add_child(parser, call, parse_expression(parser));
+                    add_child(parser, call, parse_call_arg(parser));
                 } while (match(parser, TK_COMMA));
             }
             consume(parser, TK_RPAREN, "expected ')' after arguments");
@@ -650,14 +730,14 @@ static Node* parse_postfix(Parser* parser) {
                 method->name = member_name;
                 method->name_len = member_length;
 
-                if (!check(parser, TK_RPAREN)) {
-                    do {
-                        add_child(parser, method, parse_expression(parser));
-                    } while (match(parser, TK_COMMA));
-                }
-                consume(parser, TK_RPAREN, "expected ')' after the method arguments");
-                expr = method;
-            } else {
+        if (!check(parser, TK_RPAREN)) {
+            do {
+                add_child(parser, method, parse_call_arg(parser));
+            } while (match(parser, TK_COMMA));
+        }
+        consume(parser, TK_RPAREN, "expected ')' after the method arguments");
+        expr = method;
+    } else {
                 // a field access
                 Node* field = new_node(parser, ND_FIELD);
                 field->left = expr;

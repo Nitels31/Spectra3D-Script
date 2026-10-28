@@ -1,6 +1,6 @@
 // Spectra3D Script - the values of the public API
 
-#include "api_internal.h"
+#include "internal/api_internal.h"
 #include "internal/spl.h"
 
 #include <stdio.h>

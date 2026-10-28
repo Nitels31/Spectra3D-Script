@@ -10,8 +10,36 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 static void close_upvalues_from(VM* vm, Value* location);
+
+// Returns true when the value is a finite decimal (e.g. 0.1, 0.2, 0.3) that
+// can be written as N / 10^k for a small k. Used to detect binary floating
+// point remainders like 0.1 + 0.2 != 0.3.
+static bool is_finite_decimal(double v) {
+    if (v == 0.0) return true;
+    double scale = 10.0;
+    for (int k = 1; k <= 12; k++) {
+        double s = v * scale;
+        if (s == (double)(long long)s) return true;
+        scale *= 10.0;
+    }
+    return false;
+}
+
+// When binary exceptions are disabled (no --ex), round float results on
+// finite-decimal operands back to a clean decimal: 0.1 + 0.2 -> 0.3,
+// not 0.30000000000000004. With --ex the raw imprecise value is kept.
+#define CHECK_BINARY_REMAINDER(a, b, r) do { \
+    if (vm->no_ex_depth == 0) { \
+        if (is_finite_decimal(a) && is_finite_decimal(b)) { \
+            double factor = 1.0; \
+            for (int k = 1; k <= 12; k++) factor *= 10.0; \
+            r = round(r * factor) / factor; \
+        } \
+    } \
+} while (0)
 
 // Runs the bytecode until the number of frames drops to stop_frame. The host
 // uses it to call a function of the language from the outside.
@@ -154,10 +182,10 @@ VM* vm_new(Program* program) {
 
     vm->program = program;
     vm->stack = (Value*)xmalloc(sizeof(Value) * VM_STACK_MAX);
-    vm->frame_arena = (Value*)xmalloc(sizeof(Value) * VM_FRAME_ARENA_MAX);
-    vm->frames = (CallFrame*)xmalloc(sizeof(CallFrame) * VM_FRAME_MAX);
-    vm->handlers = (ErrorHandler*)xmalloc(sizeof(ErrorHandler) * VM_HANDLER_MAX);
-    vm->handler_cap = VM_HANDLER_MAX;
+    vm->frame_arena = (Value*)xmalloc(sizeof(Value) * VM_FRAME_ARENA_INIT); vm->arena_cap = VM_FRAME_ARENA_INIT;
+    vm->frames = (CallFrame*)xmalloc(sizeof(CallFrame) * VM_FRAME_INIT); vm->frame_cap = VM_FRAME_INIT;
+    vm->handlers = (ErrorHandler*)xmalloc(sizeof(ErrorHandler) * VM_HANDLER_INIT);
+    vm->handler_cap = VM_HANDLER_INIT;
     vm->handler_count = 0;
 
     vm->arena_top = 0;
@@ -212,6 +240,7 @@ void vm_free(VM* vm) {
         free(klass);
     }
     free(vm->host_classes);
+    sps_testtime_report();
     free(vm);
 }
 
@@ -320,14 +349,65 @@ static void close_upvalues_from(VM* vm, Value* location) {
 // frames
 // ------------------------------------------------------------------
 
+static void ensure_frame_arena(VM* vm, size_t needed) {
+    if (vm->arena_top + needed <= vm->arena_cap) return;
+    size_t new_cap = vm->arena_cap ? vm->arena_cap * 2 : VM_FRAME_ARENA_INIT;
+    while (vm->arena_top + needed > new_cap) new_cap *= 2;
+    uintptr_t old_addr = (uintptr_t)vm->frame_arena;
+    Value* new_arena = (Value*)realloc(vm->frame_arena, sizeof(Value) * new_cap);
+    if (!new_arena) {
+        fprintf(stderr, "sps: out of memory\n");
+        exit(1);
+    }
+    vm->frame_arena = new_arena;
+    vm->arena_cap = new_cap;
+    for (int i = 0; i < vm->frame_count; i++) {
+        vm->frames[i].slots = new_arena + vm->frames[i].slot_base;
+    }
+    if ((uintptr_t)new_arena != old_addr) {
+        ptrdiff_t diff = (uintptr_t)new_arena - old_addr;
+        for (ObjUpvalue* up = vm->open_upvalues; up != NULL; up = up->next) {
+            if (!up->is_closed && up->location != NULL) {
+                up->location = (Value*)((uintptr_t)up->location + diff);
+            }
+        }
+    }
+}
+
+static void ensure_frames(VM* vm) {
+    if (vm->frame_count < vm->frame_cap) return;
+    int new_cap = vm->frame_cap ? vm->frame_cap * 2 : VM_FRAME_INIT;
+    CallFrame* frames = (CallFrame*)realloc(vm->frames, sizeof(CallFrame) * (size_t)new_cap);
+    if (!frames) {
+        fprintf(stderr, "sps: out of memory\n");
+        exit(1);
+    }
+    vm->frames = frames;
+    vm->frame_cap = new_cap;
+}
+
+static void ensure_handlers(VM* vm) {
+    if (vm->handler_count < vm->handler_cap) return;
+    int new_cap = vm->handler_cap ? vm->handler_cap * 2 : VM_HANDLER_INIT;
+    ErrorHandler* handlers = (ErrorHandler*)realloc(vm->handlers, sizeof(ErrorHandler) * (size_t)new_cap);
+    if (!handlers) {
+        fprintf(stderr, "sps: out of memory\n");
+        exit(1);
+    }
+    vm->handlers = handlers;
+    vm->handler_cap = new_cap;
+}
+
 static void vm_enter(VM* vm, ObjClosure* closure, Value* args, int argc, int line,
                      int stack_base) {
     FunctionProto* proto = closure->proto;
-    if (vm->frame_count >= VM_FRAME_MAX) {
-        vm_runtime_error(vm, line, "stack overflow: too many nested calls");
-    }
-    if (vm->arena_top + (size_t)proto->stack_size > (size_t)VM_FRAME_ARENA_MAX) {
-        vm_runtime_error(vm, line, "stack overflow: too many local variables");
+    ensure_frames(vm);
+    ensure_frame_arena(vm, (size_t)proto->stack_size);
+
+    if (argc > proto->stack_size) {
+        vm_runtime_error(vm, line,
+            "function '%s' arity %d exceeds stack_size %d",
+            proto->name, argc, proto->stack_size);
     }
 
     // the local slots are taken from the frame arena - no initialisation is
@@ -481,8 +561,9 @@ bool vm_call_value(VM* vm, Value callee, int argc, Value* args, Value* out) {
     ObjClosure* closure = (ObjClosure*)callee.as.obj;
     FunctionProto* proto = closure->proto;
     if (proto->arity != argc) return false;
-    if (vm->frame_count >= VM_FRAME_MAX) return false;
-    if (vm->arena_top + (size_t)proto->stack_size > (size_t)VM_FRAME_ARENA_MAX) return false;
+    if (argc > proto->stack_size) return false;
+    ensure_frames(vm);
+    ensure_frame_arena(vm, (size_t)proto->stack_size);
 
     int base = vm->stack_top;
     vm->stack[vm->stack_top++] = callee;
@@ -504,10 +585,11 @@ bool vm_call_value(VM* vm, Value callee, int argc, Value* args, Value* out) {
     frame->handler_base = vm->handler_count;
 
     int stop = vm->frame_count - 1;
+    int result_base = frame->stack_base; // save before vm_execute may realloc vm->frames
     vm_execute(vm, stop);
 
     // the result of the call is in the slot of the callee
-    if (out) *out = vm->stack[frame->stack_base];
+    if (out) *out = vm->stack[result_base];
     vm->stack_top = base;
     return !vm->has_error;
 }
@@ -564,6 +646,7 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
         &&op_MUL,
         &&op_DIV,
         &&op_MOD,
+        &&op_POW,
         &&op_NEG,
         &&op_NOT,
         &&op_IN,
@@ -595,6 +678,8 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
         &&op_GET_INDEX_KEEP,
         &&op_SET_INDEX,
         &&op_LEN,
+        &&op_NO_EX_BEGIN,
+        &&op_NO_EX_END,
         &&op_default,
     };
 
@@ -638,8 +723,12 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
             }
 
             op_IMPORT: {
-                // run the top level code of a module
+                // run the top level code of a module (only once per module)
                 FunctionProto* proto = vm->program->protos[instr.c];
+                if (proto->initialized) {
+                    DISPATCH();
+                }
+                proto->initialized = true;
                 ObjClosure* module = closure_new(vm, proto);
                 frame->ip = ip; // remember the return address
                 vm_enter(vm, module, NULL, 0, instr.line, sp);
@@ -650,9 +739,7 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
             }
 
             op_TRY: {
-                if (vm->handler_count >= vm->handler_cap) {
-                    vm_runtime_error(vm, instr.line, "too many nested try blocks");
-                }
+                ensure_handlers(vm);
                 ErrorHandler* handler = &vm->handlers[vm->handler_count++];
                 handler->handler_offset = instr.c;
                 handler->frame_count = vm->frame_count;
@@ -816,6 +903,8 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
             }
 
             op_CONST:
+                if (sp >= (int)VM_STACK_MAX - 1)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
                 stack[sp++] = frame->closure->proto->constants[instr.c];
                 DISPATCH();
 
@@ -836,11 +925,15 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
                 DISPATCH();
 
             op_DUP:
+                if (sp >= (int)VM_STACK_MAX - 1)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
                 stack[sp] = stack[sp - 1];
                 sp++;
                 DISPATCH();
 
             op_GET_LOCAL:
+                if (sp >= (int)VM_STACK_MAX - 1)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
                 stack[sp++] = frame->slots[instr.c];
                 DISPATCH();
 
@@ -895,6 +988,8 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
                 DISPATCH();
 
             op_GET_GLOBAL:
+                if (sp >= (int)VM_STACK_MAX - 1)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
                 stack[sp++] = vm->globals[instr.c];
                 DISPATCH();
 
@@ -903,6 +998,8 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
                 DISPATCH();
 
             op_GET_UPVAL: {
+                if (sp >= (int)VM_STACK_MAX - 1)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
                 ObjUpvalue* upvalue = frame->closure->upvalues[instr.c];
                 stack[sp++] = upvalue->is_closed ? upvalue->closed : *upvalue->location;
                 DISPATCH();
@@ -926,7 +1023,12 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
                 if (a.type == VAL_INT && b.type == VAL_INT) {
                     stack[sp++] = value_int(a.as.integer + b.as.integer);
                 } else if (value_is_number(a) && value_is_number(b)) {
-                    stack[sp++] = make_number(promote(a.type, b.type), to_double(a) + to_double(b));
+                    double da = to_double(a);
+                    double db = to_double(b);
+                    ValueType type = promote(a.type, b.type);
+                    double r = da + db;
+                    CHECK_BINARY_REMAINDER(da, db, r);
+                    stack[sp++] = make_number(type, r);
                 } else if (a.type == VAL_STRING && b.type == VAL_STRING) {
                     ObjString* result = string_concat(vm, (ObjString*)a.as.obj, (ObjString*)b.as.obj);
                     stack[sp++] = value_obj(&result->obj);
@@ -949,7 +1051,12 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
                 if (a.type == VAL_INT && b.type == VAL_INT) {
                     stack[sp++] = value_int(a.as.integer - b.as.integer);
                 } else if (value_is_number(a) && value_is_number(b)) {
-                    stack[sp++] = make_number(promote(a.type, b.type), to_double(a) - to_double(b));
+                    double da = to_double(a);
+                    double db = to_double(b);
+                    ValueType type = promote(a.type, b.type);
+                    double r = da - db;
+                    CHECK_BINARY_REMAINDER(da, db, r);
+                    stack[sp++] = make_number(type, r);
                 } else {
                     vm_runtime_error(vm, instr.line, "unsupported operand types for '-'");
                 }
@@ -962,7 +1069,12 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
                 if (a.type == VAL_INT && b.type == VAL_INT) {
                     stack[sp++] = value_int(a.as.integer * b.as.integer);
                 } else if (value_is_number(a) && value_is_number(b)) {
-                    stack[sp++] = make_number(promote(a.type, b.type), to_double(a) * to_double(b));
+                    double da = to_double(a);
+                    double db = to_double(b);
+                    ValueType type = promote(a.type, b.type);
+                    double r = da * db;
+                    CHECK_BINARY_REMAINDER(da, db, r);
+                    stack[sp++] = make_number(type, r);
                 } else if (a.type == VAL_STRING && b.type == VAL_INT) {
                     stack[sp++] = string_repeat(vm, (ObjString*)a.as.obj, b.as.integer, instr.line);
                 } else if (a.type == VAL_INT && b.type == VAL_STRING) {
@@ -990,7 +1102,25 @@ CallFrame* frame = &vm->frames[vm->frame_count - 1];
                 if (divisor == 0.0) vm_runtime_error(vm, instr.line, "division by zero");
                 ValueType type = promote(a.type, b.type);
                 if (type == VAL_INT) type = VAL_FLOAT;
-                stack[sp++] = make_number(type, to_double(a) / divisor);
+                double da = to_double(a);
+                double db = divisor;
+                double r = da / db;
+                CHECK_BINARY_REMAINDER(da, db, r);
+                stack[sp++] = make_number(type, r);
+                DISPATCH();
+            }
+
+            op_POW: {
+                Value b = stack[--sp];
+                Value a = stack[--sp];
+                if (!value_is_number(a) || !value_is_number(b)) {
+                    vm_runtime_error(vm, instr.line, "unsupported operand types for '**'");
+                }
+                double da = to_double(a);
+                double db = to_double(b);
+                double r = pow(da, db);
+                CHECK_BINARY_REMAINDER(da, db, r);
+                stack[sp++] = make_number(VAL_FLOAT, r);
                 DISPATCH();
             }
 
@@ -1001,6 +1131,8 @@ op_MOD: {
                     vm_runtime_error(vm, instr.line, "unsupported operand types for '%'");
                 }
                 if (b.as.integer == 0) vm_runtime_error(vm, instr.line, "division by zero");
+                if (a.as.integer == INT64_MIN && b.as.integer == -1)
+                    vm_runtime_error(vm, instr.line, "integer overflow in modulo");
                 int64_t remainder = a.as.integer % b.as.integer;
                 if (remainder != 0 && ((remainder < 0) != (b.as.integer < 0))) remainder += b.as.integer;
                 stack[sp++] = value_int(remainder);
@@ -1009,7 +1141,11 @@ op_MOD: {
 
             op_NEG: {
                 Value a = stack[sp - 1];
-                if (a.type == VAL_INT) stack[sp - 1] = value_int(-a.as.integer);
+                if (a.type == VAL_INT) {
+                    if (a.as.integer == INT64_MIN)
+                        vm_runtime_error(vm, instr.line, "integer overflow in negation");
+                    stack[sp - 1] = value_int(-a.as.integer);
+                }
                 else if (a.type == VAL_FLOAT) stack[sp - 1] = value_float(-a.as.number);
                 else if (a.type == VAL_FLOAT32) stack[sp - 1] = value_float32(-a.as.number);
                 else vm_runtime_error(vm, instr.line, "unsupported operand type for unary '-'");
@@ -1104,8 +1240,18 @@ op_MOD: {
                     case OP_BITAND: result = a.as.integer & b.as.integer; break;
                     case OP_BITOR:  result = a.as.integer | b.as.integer; break;
                     case OP_BITXOR: result = a.as.integer ^ b.as.integer; break;
-                    case OP_SHL:    result = a.as.integer << b.as.integer; break;
-                    default:        result = a.as.integer >> b.as.integer; break;
+                    case OP_SHL:
+                        if (b.as.integer < 0 || b.as.integer >= 64)
+                            vm_runtime_error(vm, instr.line, "shift amount out of range: %lld",
+                                             (long long)b.as.integer);
+                        result = (int64_t)((uint64_t)a.as.integer << (uint64_t)b.as.integer);
+                        break;
+                    case OP_SHR:
+                        if (b.as.integer < 0 || b.as.integer >= 64)
+                            vm_runtime_error(vm, instr.line, "shift amount out of range: %lld",
+                                             (long long)b.as.integer);
+                        result = a.as.integer >> b.as.integer;
+                        break;
                 }
                 stack[sp++] = value_int(result);
                 DISPATCH();
@@ -1132,7 +1278,9 @@ op_MOD: {
             }
 
             op_CALL: {
-                int argc = instr.a;
+                if (sp >= (int)VM_STACK_MAX - VM_STACK_HEADROOM)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
+                int argc = instr.c;
                 int base = sp - argc - 1;
 Value callee = stack[base];
 
@@ -1166,6 +1314,7 @@ Value* args = &stack[base + 1];
                     Value* args = &stack[base + 1];
                     Value result = klass->constructor(vm, argc, args, klass->constructor_user);
                     vm->stack_top = base;
+                    sp = base;
                     stack[sp++] = result;
                 } else if (callee.type == VAL_CLASS) {
                     // a constructor call
@@ -1202,15 +1351,17 @@ Value* args = &stack[base + 1];
                 DISPATCH();
             }
 
-op_METHOD: {
-                int argc = instr.a;
+            op_METHOD: {
+                if (sp >= (int)VM_STACK_MAX - VM_STACK_HEADROOM)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
+                int argc = instr.c;
                 int base = sp - argc - 1;
                 Value receiver = stack[base];
 
                 if (receiver.type == VAL_USERDATA) {
                     // a method of a class of the host
                     ObjUserdata* object = (ObjUserdata*)receiver.as.obj;
-                    const char* name = method_group_name(instr.c);
+                    const char* name = method_group_name(instr.a);
                     int index = host_class_find_method(object->klass, name);
                     if (index < 0) {
                         vm_runtime_error(vm, instr.line, "class '%s' has no method '%s'",
@@ -1247,10 +1398,10 @@ op_METHOD: {
                     DISPATCH();
                 }
 
-                NativeFn method = method_lookup(instr.c, receiver.type);
+                NativeFn method = method_lookup(instr.a, receiver.type);
                 if (!method) {
                     vm_runtime_error(vm, instr.line, "type has no method '%s'",
-                                     method_group_name(instr.c));
+                                     method_group_name(instr.a));
                 }
                 Value* args = &stack[base]; // args[0] is the receiver
                 vm->stack_top = sp;
@@ -1262,10 +1413,12 @@ op_METHOD: {
             }
 
             op_METHOD_NAME: {
-                int argc = instr.a;
+                if (sp >= (int)VM_STACK_MAX - VM_STACK_HEADROOM)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
+                int argc = instr.c;
                 int base = sp - argc - 1;
                 Value receiver = stack[base];
-                ObjString* name = (ObjString*)frame->closure->proto->constants[instr.c].as.obj;
+                ObjString* name = (ObjString*)frame->closure->proto->constants[instr.a].as.obj;
 
                 if (receiver.type == VAL_USERDATA) {
                     // a method of a class of the host
@@ -1307,6 +1460,8 @@ op_METHOD: {
             }
 
             op_ITER_INIT: {
+                if (sp >= (int)VM_STACK_MAX - VM_STACK_HEADROOM)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
                 Value target = stack[--sp];
                 ObjIterator* iter = iterator_new(vm, target);
                 stack[sp++] = value_obj(&iter->obj);
@@ -1366,6 +1521,8 @@ op_METHOD: {
             }
 
             op_CLOSURE: {
+                if (sp >= (int)VM_STACK_MAX - VM_STACK_HEADROOM)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
                 FunctionProto* proto = vm->program->protos[instr.c];
                 ObjClosure* created = closure_new(vm, proto);
                 for (int i = 0; i < proto->upvalue_count; i++) {
@@ -1385,6 +1542,8 @@ op_METHOD: {
                 DISPATCH();
 
             op_LIST: {
+                if (sp >= (int)VM_STACK_MAX - VM_STACK_HEADROOM)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
                 int count = instr.a;
                 ObjList* list = list_new(vm);
                 for (int i = 0; i < count; i++) {
@@ -1396,6 +1555,8 @@ op_METHOD: {
             }
 
             op_DICT: {
+                if (sp >= (int)VM_STACK_MAX - VM_STACK_HEADROOM)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
                 int pairs = instr.a;
                 ObjDict* dict = dict_new(vm);
                 for (int i = 0; i < pairs; i++) {
@@ -1416,6 +1577,8 @@ op_METHOD: {
             }
 
             op_GET_INDEX_KEEP: {
+                if (sp >= (int)VM_STACK_MAX - VM_STACK_HEADROOM)
+                    vm_runtime_error(vm, instr.line, "stack overflow");
                 Value index = stack[sp - 1];
                 Value container = stack[sp - 2];
                 stack[sp++] = get_index(vm, container, index, instr.line);
@@ -1443,6 +1606,16 @@ op_LEN: {
                 } else {
                     vm_runtime_error(vm, instr.line, "value has no length");
                 }
+                DISPATCH();
+            }
+
+            op_NO_EX_BEGIN: {
+                vm->no_ex_depth++;
+                DISPATCH();
+            }
+
+            op_NO_EX_END: {
+                if (vm->no_ex_depth > 0) vm->no_ex_depth--;
                 DISPATCH();
             }
 

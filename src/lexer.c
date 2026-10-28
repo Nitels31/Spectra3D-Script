@@ -33,11 +33,11 @@ static const Keyword KEYWORDS[] = {
 #define KEYWORD_COUNT (sizeof(KEYWORDS) / sizeof(KEYWORDS[0]))
 
 static int is_ident_start(char c) {
-    return isalpha((unsigned char)c) || c == '_';
+    return isalpha((unsigned char)c) || c == '_' || (unsigned char)c >= 0xC0;
 }
 
 static int is_ident_part(char c) {
-    return isalnum((unsigned char)c) || c == '_';
+    return isalnum((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80;
 }
 
 void lexer_init(Lexer* lexer, const char* source, Arena* arena) {
@@ -188,6 +188,7 @@ static Token scan_number(Lexer* lexer) {
 }
 
 // Processes the escape sequences of a string literal.
+static int hex_digit(char c);
 char* lexer_unescape(Arena* arena, const char* text, int length) {
     size_t capacity = (size_t)length + 1;
     char* buffer = (char*)malloc(capacity);
@@ -200,18 +201,38 @@ char* lexer_unescape(Arena* arena, const char* text, int length) {
         char c = text[i];
         if (c == '\\' && i + 1 < length) {
             char esc = text[++i];
-            switch (esc) {
-                case 'n':  c = '\n'; break;
-                case 't':  c = '\t'; break;
-                case 'r':  c = '\r'; break;
-                case '0':  c = '\0'; break;
-                case '\\': c = '\\'; break;
-                case '"':  c = '"';  break;
-                case '\'': c = '\''; break;
-                default:
+            if (esc == 'x') {
+                // hex escape: \x1b
+                if (i + 2 >= length) {
                     buffer[out++] = '\\';
-                    c = esc;
-                    break;
+                    buffer[out++] = 'x';
+                    continue;
+                }
+                int hi = hex_digit(text[++i]);
+                int lo = hex_digit(text[++i]);
+                if (hi < 0 || lo < 0) {
+                    buffer[out++] = '\\';
+                    buffer[out++] = 'x';
+                    i--; // rewind so the invalid hex chars are re-processed
+                    continue;
+                }
+                c = (char)((hi << 4) | lo);
+            } else if (esc == 'e') {
+                c = '\033';
+            } else {
+                switch (esc) {
+                    case 'n':  c = '\n'; break;
+                    case 't':  c = '\t'; break;
+                    case 'r':  c = '\r'; break;
+                    case '0':  c = '\0'; break;
+                    case '\\': c = '\\'; break;
+                    case '"':  c = '"';  break;
+                    case '\'': c = '\''; break;
+                    default:
+                        buffer[out++] = '\\';
+                        c = esc;
+                        break;
+                }
             }
         }
         buffer[out++] = c;
@@ -220,6 +241,13 @@ char* lexer_unescape(Arena* arena, const char* text, int length) {
     char* result = arena_strndup(arena, buffer, out);
     free(buffer);
     return result;
+}
+
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
 }
 
 static Token scan_string(Lexer* lexer, char quote) {
@@ -247,18 +275,32 @@ static Token scan_string(Lexer* lexer, char quote) {
             lexer->current++;
             char esc = *lexer->current++;
             char out;
-            switch (esc) {
-                case 'n':  out = '\n'; break;
-                case 't':  out = '\t'; break;
-                case 'r':  out = '\r'; break;
-                case '0':  out = '\0'; break;
-                case '\\': out = '\\'; break;
-                case '"':  out = '"';  break;
-                case '\'': out = '\''; break;
-                default:
+            if (esc == 'x') {
+                // hex escape: \x1b
+                int hi = hex_digit(*lexer->current);
+                int lo = hex_digit(lexer->current[1]);
+                if (hi < 0 || lo < 0) {
                     free(buffer);
-                    lexer_error(lexer, "unknown escape sequence");
-                    out = 0;
+                    lexer_error(lexer, "invalid hex escape");
+                }
+                lexer->current += 2;
+                out = (char)((hi << 4) | lo);
+            } else if (esc == 'e') {
+                out = '\033';
+            } else {
+                switch (esc) {
+                    case 'n':  out = '\n'; break;
+                    case 't':  out = '\t'; break;
+                    case 'r':  out = '\r'; break;
+                    case '0':  out = '\0'; break;
+                    case '\\': out = '\\'; break;
+                    case '"':  out = '"';  break;
+                    case '\'': out = '\''; break;
+                    default:
+                        free(buffer);
+                        lexer_error(lexer, "unknown escape sequence");
+                        out = 0;
+                }
             }
             if (length + 1 >= capacity) {
                 capacity *= 2;
@@ -457,6 +499,7 @@ Token lexer_next(Lexer* lexer) {
             return token_from(lexer, TK_MINUS, start);
         case '*':
             if (*lexer->current == '=') { lexer->current++; return token_from(lexer, TK_STAR_EQ, start); }
+            if (*lexer->current == '*') { lexer->current++; return token_from(lexer, TK_POW, start); }
             return token_from(lexer, TK_STAR, start);
         case '/':
             if (*lexer->current == '=') { lexer->current++; return token_from(lexer, TK_SLASH_EQ, start); }
@@ -567,6 +610,7 @@ const char* token_type_name(TokenType type) {
         case TK_AND_AND:  return "'&&'";
         case TK_OR_OR:    return "'||'";
         case TK_BANG:     return "'!'";
+        case TK_POW:      return "'**'";
     }
     return "token";
 }

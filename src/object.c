@@ -435,6 +435,12 @@ bool values_equal(Value a, Value b) {
         if (a.type == VAL_INT && b.type == VAL_INT) return a.as.integer == b.as.integer;
         double x = a.type == VAL_INT ? (double)a.as.integer : a.as.number;
         double y = b.type == VAL_INT ? (double)b.as.integer : b.as.number;
+        // when one operand is float32, round the other to float32 so that
+        // float d = 0.1 + 0.2;  if d == 0.3: works as expected
+        if (a.type == VAL_FLOAT32 || b.type == VAL_FLOAT32) {
+            x = (double)(float)x;
+            y = (double)(float)y;
+        }
         return x == y;
     }
     if (a.type == VAL_STRING && b.type == VAL_STRING) {
@@ -465,6 +471,10 @@ bool values_compare(Value a, Value b, int* result) {
         } else {
             double x = a.type == VAL_INT ? (double)a.as.integer : a.as.number;
             double y = b.type == VAL_INT ? (double)b.as.integer : b.as.number;
+            if (a.type == VAL_FLOAT32 || b.type == VAL_FLOAT32) {
+                x = (double)(float)x;
+                y = (double)(float)y;
+            }
             *result = x < y ? -1 : (x > y ? 1 : 0);
         }
         return true;

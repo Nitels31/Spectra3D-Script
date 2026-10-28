@@ -83,7 +83,8 @@ typedef enum {
     TK_SHR,
     TK_AND_AND,
     TK_OR_OR,
-    TK_BANG
+    TK_BANG,
+    TK_POW
 } TokenType;
 
 typedef struct {

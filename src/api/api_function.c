@@ -1,6 +1,6 @@
 // Spectra3D Script - the native functions of the public API
 
-#include "api_internal.h"
+#include "internal/api_internal.h"
 #include "internal/builtins.h"
 
 #include <stdio.h>

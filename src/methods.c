@@ -235,6 +235,65 @@ static Value string_isspace(VM* vm, int argc, Value* args, void* user) {
     return value_bool(true);
 }
 
+static Value string_color(VM* vm, int argc, Value* args, void* user) {
+    if (argc < 4) vm_runtime_error(vm, 0, "'color' expects 3 arguments (r, g, b)");
+    ObjString* str = receiver_string(vm, args[0], "color");
+    int r = (int)arg_number(vm, args[1], "color");
+    int g = (int)arg_number(vm, args[2], "color");
+    int b = (int)arg_number(vm, args[3], "color");
+    if (r < 0) r = 0;
+    if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    if (g > 255) g = 255;
+    if (b < 0) b = 0;
+    if (b > 255) b = 255;
+    char buffer[64];
+    int n = snprintf(buffer, sizeof(buffer), "\x1b[38;2;%d;%d;%dm", r, g, b);
+    size_t total = (size_t)n + str->len + 4;
+    char* result = (char*)malloc(total + 1);
+    if (!result) {
+        fprintf(stderr, "sps: out of memory\n");
+        exit(1);
+    }
+    memcpy(result, buffer, (size_t)n);
+    memcpy(result + n, str->chars, str->len);
+    memcpy(result + n + str->len, "\x1b[0m", 4);
+    result[total] = '\0';
+    ObjString* out = string_new(vm, result, (int)total);
+    free(result);
+    return value_obj(&out->obj);
+}
+
+static Value number_color(VM* vm, int argc, Value* args, void* user) {
+    if (argc < 4) vm_runtime_error(vm, 0, "'color' expects 3 arguments (r, g, b)");
+    Value receiver = args[0];
+    ObjString* str = string_from_value(vm, receiver);
+    int r = (int)arg_number(vm, args[1], "color");
+    int g = (int)arg_number(vm, args[2], "color");
+    int b = (int)arg_number(vm, args[3], "color");
+    if (r < 0) r = 0;
+    if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    if (g > 255) g = 255;
+    if (b < 0) b = 0;
+    if (b > 255) b = 255;
+    char buffer[64];
+    int n = snprintf(buffer, sizeof(buffer), "\x1b[38;2;%d;%d;%dm", r, g, b);
+    size_t total = (size_t)n + str->len + 4;
+    char* result = (char*)malloc(total + 1);
+    if (!result) {
+        fprintf(stderr, "sps: out of memory\n");
+        exit(1);
+    }
+    memcpy(result, buffer, (size_t)n);
+    memcpy(result + n, str->chars, str->len);
+    memcpy(result + n + str->len, "\x1b[0m", 4);
+    result[total] = '\0';
+    ObjString* out = string_new(vm, result, (int)total);
+    free(result);
+    return value_obj(&out->obj);
+}
+
 // The method "length()" of the strings, the lists and the dictionaries.
 static Value string_length(VM* vm, int argc, Value* args, void* user) {
     (void)argc;
@@ -502,6 +561,14 @@ const MethodDef SPS_METHODS[] = {
     { "isdigit",    VAL_STRING, string_isdigit },
     { "isalpha",    VAL_STRING, string_isalpha },
     { "isspace",    VAL_STRING, string_isspace },
+    { "color",      VAL_STRING, string_color },
+    { "colour",     VAL_STRING, string_color },
+    { "color",      VAL_INT,    number_color },
+    { "colour",     VAL_INT,    number_color },
+    { "color",      VAL_FLOAT,  number_color },
+    { "colour",     VAL_FLOAT,  number_color },
+    { "color",      VAL_FLOAT32, number_color },
+    { "colour",     VAL_FLOAT32, number_color },
     { "length",     VAL_STRING, string_length },
 
     // lists

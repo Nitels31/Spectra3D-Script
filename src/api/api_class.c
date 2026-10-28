@@ -3,7 +3,7 @@
 // The engine exposes its own objects to the scripts: a class of the host has
 // a name, a set of methods and a constructor.
 
-#include "api_internal.h"
+#include "internal/api_internal.h"
 
 #include <stdio.h>
 

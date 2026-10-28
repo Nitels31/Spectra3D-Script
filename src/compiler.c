@@ -8,6 +8,7 @@
 #include "internal/builtins.h"
 #include "internal/methods.h"
 #include "internal/parser.h"
+#include "internal/spslib.h"
 #include "internal/term.h"
 
 #include <stdarg.h>
@@ -217,6 +218,13 @@ typedef struct {
     int break_count;
 } LoopCtx;
 
+// The state of a switch: the break targets to patch when the switch exits.
+typedef struct {
+    int breaks[MAX_BREAKS];
+    int break_count;
+    int body_depth;
+} SwitchCtx;
+
 // The state of an inlined block: the jumps of the returns that are patched
 // at the end of the block and the state of the stack when the block starts.
 typedef struct {
@@ -239,6 +247,8 @@ typedef struct FunctionState {
     bool                  scope_captured[MAX_SCOPES];
     LoopCtx               loops[MAX_LOOPS];
     int                   loop_count;
+    SwitchCtx             switch_stack[MAX_LOOPS];
+    int                   switch_depth;
     InlineCtx             inlines[MAX_INLINE_DEPTH];
     int                   inline_count;
     int                   try_depth;      // the number of active error handlers
@@ -333,7 +343,6 @@ static void seed_module_globals(Compiler* compiler, ModuleInfo* module) {
 // The pairs of the instructions that are combined into one.
 static bool can_combine(Instr* first, Instr* second) {
     if (first->op == OP_GET_LOCAL && second->op == OP_CONST) return true;
-    if (first->op == OP_GET_GLOBAL && second->op == OP_CONST) return true;
     if (first->op == OP_CONST && second->op == OP_ADD) return true;
     return false;
 }
@@ -351,49 +360,68 @@ static bool is_jump(Instr* instr) {
 
 // Combines the pairs of the instructions: "get a local and a constant" is a
 // very common sequence and the dispatch of the interpreter is not free.
-static void peephole(FunctionProto* proto) {
+void peephole(FunctionProto* proto) {
     int count = proto->code_len;
     if (count < 2) return;
 
     Instr* source = (Instr*)xmalloc(sizeof(Instr) * (size_t)count);
     memcpy(source, proto->code, sizeof(Instr) * (size_t)count);
 
-    // the map of the old offsets to the new ones
-    int* offset_map = (int*)xmalloc(sizeof(int) * (size_t)(count + 1));
+    // 1) Collect all jump targets into a boolean array, so we never fuse
+    //    through an instruction that is the target of a jump.
+    bool* is_target = (bool*)xcalloc_helper(sizeof(bool) * (size_t)count);
+    for (int i = 0; i < count; i++) {
+        if (is_jump(&source[i]) && source[i].c >= 0 && source[i].c < count) {
+            is_target[source[i].c] = true;
+        }
+    }
 
+    // 2) Combine instructions, never fusing through a jump target.
+    int* offset_map = (int*)xcalloc_helper(sizeof(int) * (size_t)(count + 1));
     int new_count = 0;
     for (int i = 0; i < count; i++) {
         offset_map[i] = new_count;
+
+        // try triple: GET_LOCAL + CONST + ADD -> GET_LOCAL_ADD
         if (i + 2 < count && can_combine_three(&source[i], &source[i + 1], &source[i + 2])) {
-            Instr combined = source[i];
-            combined.op = OP_GET_LOCAL_ADD;
-            combined.a = (uint8_t)source[i].c;
-            combined.c = source[i + 1].c;
-            proto->code[new_count++] = combined;
-            i += 2;
-            continue;
-        }
-        if (i + 1 < count && can_combine(&source[i], &source[i + 1])) {
-            Instr combined = source[i];
-            if (source[i].op == OP_CONST) {
-                // the constant and the addition: the constant is the first one
-                combined.op = OP_ADD_CONST;
-                combined.a = 0;
-                combined.c = source[i].c;
-            } else {
-                combined.op = (source[i].op == OP_GET_LOCAL) ? OP_GET_LOCAL_CONST : OP_GET_GLOBAL_CONST;
+            if (!is_target[i] && !is_target[i + 1] && !is_target[i + 2]) {
+                Instr combined = source[i];
+                combined.op = OP_GET_LOCAL_ADD;
                 combined.a = (uint8_t)source[i].c;
                 combined.c = source[i + 1].c;
+                proto->code[new_count++] = combined;
+                offset_map[i + 1] = new_count - 1;
+                offset_map[i + 2] = new_count - 1;
+                i += 2;
+                continue;
             }
-            proto->code[new_count++] = combined;
-            i++;
-            continue;
         }
+
+        // try pair
+        if (i + 1 < count && can_combine(&source[i], &source[i + 1])) {
+            if (!is_target[i] && !is_target[i + 1]) {
+                Instr combined = source[i];
+                if (source[i].op == OP_CONST) {
+                    combined.op = OP_ADD_CONST;
+                    combined.a = 0;
+                    combined.c = source[i].c;
+                } else {
+                    combined.op = OP_GET_LOCAL_CONST;
+                    combined.a = (uint8_t)source[i].c;
+                    combined.c = source[i + 1].c;
+                }
+                proto->code[new_count++] = combined;
+                offset_map[i + 1] = new_count - 1;
+                i++;
+                continue;
+            }
+        }
+
         proto->code[new_count++] = source[i];
     }
     offset_map[count] = new_count;
 
-    // the jumps have to be moved to the new offsets
+    // 3) Remap jump targets to the new offsets.
     for (int i = 0; i < new_count; i++) {
         Instr* instr = &proto->code[i];
         if (is_jump(instr) && instr->c >= 0 && instr->c <= count) {
@@ -404,6 +432,7 @@ static void peephole(FunctionProto* proto) {
     proto->code_len = new_count;
     free(source);
     free(offset_map);
+    free(is_target);
 }
 
 // ------------------------------------------------------------------
@@ -531,6 +560,12 @@ static int resolve_local_in(FunctionState* fn, const char* name, int length);
 static bool is_native_callee(Compiler* compiler, Node* callee) {
     if (!callee || callee->type != ND_IDENT) return false;
     if (resolve_local_in(compiler->fn, callee->name, callee->name_len) >= 0) return false;
+    for (int i = 0; i < compiler->forced_global_count; i++) {
+        if (compiler->forced_globals[i].name_len == callee->name_len &&
+            memcmp(compiler->forced_globals[i].name, callee->name, callee->name_len) == 0) {
+            return false;
+        }
+    }
     int index = map_get(&compiler->current->globals, callee->name, callee->name_len);
     if (index < 0) return false;
     return index < compiler->program->builtin_count;
@@ -868,10 +903,10 @@ static void pop_scope(Compiler* compiler, int line) {
     fn->scope_depth--;
 }
 
-static int add_local(Compiler* compiler, const char* name, int length) {
+static int add_local(Compiler* compiler, const char* name, int length, int line) {
     FunctionState* fn = compiler->fn;
     if (fn->local_count >= MAX_LOCALS) {
-        compile_error(compiler, 0, "too many local variables in a function");
+        compile_error(compiler, line, "too many local variables in a function");
     }
     Local* local = &fn->locals[fn->local_count];
     local->name = arena_strndup(compiler->arena, name, (size_t)length);
@@ -897,12 +932,12 @@ static int resolve_local_in(FunctionState* fn, const char* name, int length) {
 }
 
 static int add_upvalue_to(Compiler* compiler, FunctionState* fn, int index, bool is_local,
-                          const char* name, int length) {
+                          const char* name, int length, int line) {
     for (int i = 0; i < fn->upvalue_count; i++) {
         if (fn->upvalues[i].index == index && fn->upvalues[i].is_local == is_local) return i;
     }
     if (fn->upvalue_count >= MAX_UPVALUES) {
-        compile_error(compiler, 0, "too many captured variables");
+        compile_error(compiler, line, "too many captured variables");
     }
     Upvalue* upvalue = &fn->upvalues[fn->upvalue_count];
     upvalue->index = index;
@@ -914,7 +949,8 @@ static int add_upvalue_to(Compiler* compiler, FunctionState* fn, int index, bool
     return fn->upvalue_count - 1;
 }
 
-static int resolve_upvalue_in(Compiler* compiler, FunctionState* fn, const char* name, int length) {
+static int resolve_upvalue_in(Compiler* compiler, FunctionState* fn, const char* name, int length,
+                              int line) {
     for (int i = 0; i < fn->upvalue_count; i++) {
         if (fn->upvalues[i].name_len == length &&
             memcmp(fn->upvalues[i].name, name, (size_t)length) == 0) {
@@ -927,11 +963,11 @@ static int resolve_upvalue_in(Compiler* compiler, FunctionState* fn, const char*
     if (local >= 0) {
         fn->enclosing->locals[local].captured = true;
         fn->enclosing->scope_captured[fn->enclosing->locals[local].depth] = true;
-        return add_upvalue_to(compiler, fn, local, true, name, length);
+        return add_upvalue_to(compiler, fn, local, true, name, length, line);
     }
-    int upvalue = resolve_upvalue_in(compiler, fn->enclosing, name, length);
+    int upvalue = resolve_upvalue_in(compiler, fn->enclosing, name, length, line);
     if (upvalue >= 0) {
-        return add_upvalue_to(compiler, fn, upvalue, false, name, length);
+        return add_upvalue_to(compiler, fn, upvalue, false, name, length, line);
     }
     return -1;
 }
@@ -985,7 +1021,7 @@ static bool resolve_variable(Compiler* compiler, const char* name, int length, V
         ref->index = local;
         return true;
     }
-    int upvalue = resolve_upvalue_in(compiler, compiler->fn, name, length);
+    int upvalue = resolve_upvalue_in(compiler, compiler->fn, name, length, 0);
     if (upvalue >= 0) {
         ref->kind = VAR_UPVAL;
         ref->index = upvalue;
@@ -1001,8 +1037,10 @@ static bool resolve_variable(Compiler* compiler, const char* name, int length, V
     return false;
 }
 
-static int declare_global(Compiler* compiler, const char* name, int length) {
+static int declare_global(Compiler* compiler, const char* name, int length, bool is_let) {
     int existing = map_get(&compiler->current->globals, name, length);
+    if (is_let && existing >= 0 && existing < compiler->program->builtin_count)
+        compile_error(compiler, 0, "cannot redefine builtin '%s'", name);
     if (existing >= compiler->program->builtin_count) return existing;
 
     int index = compiler->program->global_count;
@@ -1060,12 +1098,12 @@ static void inline_block_pop(Compiler* compiler, Node* def);
 static bool try_inline_call(Compiler* compiler, Node* call);
 
 // binds a name and discards the assigned value (it stays on the stack)
-static void bind_name(Compiler* compiler, const char* name, int length, int line) {
+static void bind_name(Compiler* compiler, const char* name, int length, int line, bool is_let) {
     if (is_module_scope(compiler)) {
-        int index = declare_global(compiler, name, length);
+        int index = declare_global(compiler, name, length, is_let);
         emit_c(compiler, OP_SET_GLOBAL, index, line);
     } else {
-        int slot = add_local(compiler, name, length);
+        int slot = add_local(compiler, name, length, line);
         emit_c(compiler, OP_SET_LOCAL, slot, line);
     }
     emit_at(compiler, OP_POP, line);
@@ -1074,7 +1112,7 @@ static void bind_name(Compiler* compiler, const char* name, int length, int line
 static void compile_var_decl(Compiler* compiler, Node* node) {
     if (node->right) compile_expression(compiler, node->right);
     else emit_at(compiler, OP_NIL, node->line);
-    bind_name(compiler, node->name, node->name_len, node->line);
+    bind_name(compiler, node->name, node->name_len, node->line, !node->is_mutable);
 }
 
 // the static type of a literal expression, -1 when it is not known
@@ -1143,7 +1181,7 @@ static void compile_typed_decl(Compiler* compiler, Node* node) {
         }
     }
 
-    bind_name(compiler, node->name, node->name_len, node->line);
+    bind_name(compiler, node->name, node->name_len, node->line, !node->is_mutable);
 }
 
 // A constant that holds a field name, used by OP_GET_FIELD / OP_SET_FIELD.
@@ -1164,7 +1202,7 @@ static void push_method_scope(Compiler* compiler, FunctionProto* proto) {
     fn->enclosing = enclosing;
     compiler->fn = fn;
     push_scope(compiler);
-    add_local(compiler, "self", 4); // slot 0
+    add_local(compiler, "self", 4, 0); // slot 0
 }
 
 static void pop_method_scope(Compiler* compiler) {
@@ -1197,7 +1235,7 @@ static int compile_method(Compiler* compiler, Node* node, Node* class_node) {
     push_method_scope(compiler, proto);
     for (int i = 0; i < node->child_count; i++) {
         Node* param = node->children[i];
-        add_local(compiler, param->name, param->name_len);
+        add_local(compiler, param->name, param->name_len, node->line);
     }
 
     if (class_node) compile_field_defaults(compiler, class_node);
@@ -1209,6 +1247,7 @@ static int compile_method(Compiler* compiler, Node* node, Node* class_node) {
 
     emit_at(compiler, OP_NIL, node->line);
     emit_at(compiler, OP_RETURN, node->line);
+    peephole(proto);
     pop_method_scope(compiler);
 
     proto->upvalues = (UpvalueDesc*)xmalloc(sizeof(UpvalueDesc) * (size_t)(proto->upvalue_count + 1));
@@ -1334,7 +1373,7 @@ static void compile_class(Compiler* compiler, Node* node) {
         if (init_node) {
             for (int i = 0; i < init_node->child_count; i++) {
                 Node* param = init_node->children[i];
-                add_local(compiler, param->name, param->name_len);
+                add_local(compiler, param->name, param->name_len, init_node->line);
             }
             Node* body = init_node->then_branch;
             for (int i = 0; i < body->child_count; i++) {
@@ -1368,7 +1407,7 @@ static void compile_class(Compiler* compiler, Node* node) {
 
     int class_index = program_add_class(compiler->program, klass);
     emit_c(compiler, OP_CLASS, class_index, node->line);
-    bind_name(compiler, node->name, node->name_len, node->line);
+    bind_name(compiler, node->name, node->name_len, node->line, false);
 
     // the information for the classes that inherit from this one
     info->field_count = field_count;
@@ -1384,9 +1423,20 @@ static void compile_class(Compiler* compiler, Node* node) {
 // switch value { case 1: { } default: { } }
 // the cases fall through to the next one, like in C without "break"
 static void compile_switch(Compiler* compiler, Node* node) {
+    FunctionState* fn = compiler->fn;
+    if (fn->switch_depth >= MAX_LOOPS) {
+        compile_error(compiler, 0, "too many nested switches");
+    }
+    fn->switch_depth++;
+    SwitchCtx* ctx = &fn->switch_stack[fn->switch_depth - 1];
+    ctx->break_count = 0;
+
+    push_scope(compiler);
+    ctx->body_depth = fn->scope_depth;
     compile_expression(compiler, node->left);
-    int value_slot = add_local(compiler, "__sps_switch", 12);
+    int value_slot = add_local(compiler, "__sps_switch", 12, node->line);
     emit_c(compiler, OP_SET_LOCAL, value_slot, node->line);
+    emit_at(compiler, OP_POP, node->line);
 
     for (int i = 0; i < node->child_count; i++) {
         Node* branch = node->children[i];
@@ -1401,6 +1451,13 @@ static void compile_switch(Compiler* compiler, Node* node) {
             compile_block(compiler, branch->then_branch);
         }
     }
+
+    // patch all pending switch breaks to the code after the switch
+    for (int i = 0; i < ctx->break_count; i++) {
+        patch_jump(compiler, ctx->breaks[i], compiler->fn->proto->code_len);
+    }
+    pop_scope(compiler, node->line);
+    fn->switch_depth--;
 }
 
 static void compile_try(Compiler* compiler, Node* node) {
@@ -1417,7 +1474,7 @@ static void compile_try(Compiler* compiler, Node* node) {
     patch_jump(compiler, try_patch, handler_offset);
 
     push_scope(compiler);
-    int slot = add_local(compiler, node->name, node->name_len);
+    int slot = add_local(compiler, node->name, node->name_len, node->line);
     emit_c(compiler, OP_SET_LOCAL, slot, node->line);
     emit_at(compiler, OP_POP, node->line);
     compile_block(compiler, node->else_branch);
@@ -1432,8 +1489,8 @@ static void compile_def(Compiler* compiler, Node* node) {
     bool module_scope = is_module_scope(compiler);
     int target = 0;
     if (node->name) {
-        target = module_scope ? declare_global(compiler, node->name, node->name_len)
-                              : add_local(compiler, node->name, node->name_len);
+        target = module_scope ? declare_global(compiler, node->name, node->name_len, false)
+                              : add_local(compiler, node->name, node->name_len, node->line);
     }
 
     FunctionProto* proto = (FunctionProto*)arena_calloc(compiler->arena, 1, sizeof(FunctionProto));
@@ -1466,7 +1523,7 @@ static void compile_def(Compiler* compiler, Node* node) {
     push_scope(compiler);
     for (int i = 0; i < node->child_count; i++) {
         Node* param = node->children[i];
-        add_local(compiler, param->name, param->name_len);
+        add_local(compiler, param->name, param->name_len, node->line);
     }
 
     Node* body = node->then_branch;
@@ -1479,7 +1536,7 @@ static void compile_def(Compiler* compiler, Node* node) {
 
     emit_at(compiler, OP_NIL, node->line);
     emit_at(compiler, OP_RETURN, node->line);
-    pop_scope(compiler, node->line);
+    peephole(proto);
 
     if (info) {
         info->has_upvalue = fn->upvalue_count > 0;
@@ -1491,6 +1548,7 @@ static void compile_def(Compiler* compiler, Node* node) {
         fn->free_global_count = 0;
         fn->free_global_cap = 0;
     }
+    pop_scope(compiler, node->line);
 
     proto->upvalues = (UpvalueDesc*)xmalloc(sizeof(UpvalueDesc) * (size_t)(fn->upvalue_count + 1));
     for (int i = 0; i < fn->upvalue_count; i++) {
@@ -1553,7 +1611,7 @@ static void compile_for(Compiler* compiler, Node* node) {
 
     push_loop(compiler, loop_start, compiler->fn->scope_depth + 1, true);
 
-    int var_slot = add_local(compiler, node->left->name, node->left->name_len);
+    int var_slot = add_local(compiler, node->left->name, node->left->name_len, node->line);
     emit_c(compiler, OP_SET_LOCAL, var_slot, node->line);
     emit_at(compiler, OP_POP, node->line);
 
@@ -1568,16 +1626,29 @@ static void compile_for(Compiler* compiler, Node* node) {
 
 static void compile_break(Compiler* compiler, Node* node) {
     FunctionState* fn = compiler->fn;
-    if (fn->loop_count == 0) {
+    bool in_switch = fn->switch_depth > 0;
+    bool in_loop = fn->loop_count > 0;
+
+    if (in_switch && (!in_loop || fn->switch_depth >= fn->loop_count)) {
+        // break exits the switch (it is the innermost control structure)
+        SwitchCtx* ctx = &fn->switch_stack[fn->switch_depth - 1];
+        close_scopes_to(compiler, ctx->body_depth, node->line);
+        int jump = emit_jump(compiler, OP_JMP, node->line);
+        if (ctx->break_count >= MAX_BREAKS) {
+            compile_error(compiler, node->line, "too many break statements");
+        }
+        ctx->breaks[ctx->break_count++] = jump;
+    } else if (in_loop) {
+        LoopCtx* ctx = &fn->loops[fn->loop_count - 1];
+        close_scopes_to(compiler, ctx->body_depth, node->line);
+        int jump = emit_jump(compiler, OP_JMP, node->line);
+        if (ctx->break_count >= MAX_BREAKS) {
+            compile_error(compiler, node->line, "too many break statements");
+        }
+        ctx->breaks[ctx->break_count++] = jump;
+    } else {
         compile_error(compiler, node->line, "'break' outside of a loop");
     }
-    LoopCtx* ctx = &fn->loops[fn->loop_count - 1];
-    close_scopes_to(compiler, ctx->body_depth, node->line);
-    int jump = emit_jump(compiler, OP_JMP, node->line);
-    if (ctx->break_count >= MAX_BREAKS) {
-        compile_error(compiler, node->line, "too many break statements");
-    }
-    ctx->breaks[ctx->break_count++] = jump;
 }
 
 static void compile_continue(Compiler* compiler, Node* node) {
@@ -1701,6 +1772,18 @@ static void compile_store(Compiler* compiler, Node* target, int line) {
         }
         return;
     }
+    if (target->type == ND_CALL_ARG) {
+        // name=p: auto-declare p as a module global and store the result there
+        int existing = map_get(&compiler->current->globals, target->name, target->name_len);
+        int index;
+        if (existing >= 0) {
+            index = existing;
+        } else {
+            index = declare_global(compiler, target->name, target->name_len, true);
+        }
+        emit_c(compiler, OP_SET_GLOBAL, index, line);
+        return;
+    }
     compile_error(compiler, line, "invalid assignment target");
 }
 
@@ -1795,6 +1878,11 @@ static void compile_expression(Compiler* compiler, Node* node) {
             break;
         }
 case ND_FSTRING: {
+            if (node->child_count == 0) {
+                ObjString* empty = string_new(compiler->vm, "", 0);
+                emit_constant(compiler, value_obj(&empty->obj), node->line);
+                break;
+            }
             for (int i = 0; i < node->child_count; i++) {
                 Node* part = node->children[i];
                 if (part->type == ND_STRING) {
@@ -1826,6 +1914,8 @@ case ND_FSTRING: {
             compile_identifier(compiler, node);
             break;
         case ND_LIST: {
+            if (node->child_count > 255)
+                compile_error(compiler, node->line, "too many elements: %d (max 255)", node->child_count);
             for (int i = 0; i < node->child_count; i++) {
                 compile_expression(compiler, node->children[i]);
             }
@@ -1833,6 +1923,8 @@ case ND_FSTRING: {
             break;
         }
         case ND_DICT: {
+            if (node->child_count / 2 > 255)
+                compile_error(compiler, node->line, "too many pairs: %d (max 255)", node->child_count / 2);
             for (int i = 0; i + 1 < node->child_count; i += 2) {
                 compile_expression(compiler, node->children[i]);
                 compile_expression(compiler, node->children[i + 1]);
@@ -1862,6 +1954,7 @@ case ND_FSTRING: {
                 case TK_CARET:   op = OP_BITXOR; break;
                 case TK_SHL:     op = OP_SHL;    break;
                 case TK_SHR:     op = OP_SHR;    break;
+                case TK_POW:     op = OP_POW;    break;
                 default:
                     compile_error(compiler, node->line, "unsupported binary operator");
                     return;
@@ -1893,13 +1986,37 @@ case ND_FSTRING: {
             patch_jump(compiler, end_jump, compiler->fn->proto->code_len);
             break;
         }
+        case ND_NO_EX: {
+            emit_at(compiler, OP_NO_EX_BEGIN, node->line);
+            compile_expression(compiler, node->left);
+            emit_at(compiler, OP_NO_EX_END, node->line);
+            break;
+        }
         case ND_CALL: {
             if (try_inline_call(compiler, node)) break;
+            // count real arguments (skip ND_CALL_ARG markers)
+            int argc = 0;
+            int named_arg = -1;
+            for (int i = 0; i < node->child_count; i++) {
+                if (node->children[i]->type == ND_CALL_ARG) {
+                    named_arg = i;
+                } else {
+                    argc++;
+                }
+            }
+            if (argc > 65535)
+                compile_error(compiler, node->line, "too many arguments: %d (max 65535)", argc);
             compile_expression(compiler, node->left);
             for (int i = 0; i < node->child_count; i++) {
+                if (node->children[i]->type == ND_CALL_ARG) continue;
                 compile_expression(compiler, node->children[i]);
             }
-            emit_a(compiler, OP_CALL, (uint8_t)node->child_count, node->line);
+            emit_c(compiler, OP_CALL, argc, node->line);
+            // if there is a named argument, store the result to that variable
+            if (named_arg >= 0) {
+                Node* named = node->children[named_arg];
+                compile_store(compiler, named, node->line);
+            }
             break;
         }
         case ND_DEF: {
@@ -1911,31 +2028,68 @@ case ND_FSTRING: {
             int module_global = 0;
             if (resolve_module_member(compiler, node, &module_global)) {
                 // a function of an imported module
+                int argc = 0;
+                int named_arg = -1;
+                for (int i = 0; i < node->child_count; i++) {
+                    if (node->children[i]->type == ND_CALL_ARG) {
+                        named_arg = i;
+                    } else {
+                        argc++;
+                    }
+                }
+                if (argc > 65535)
+                    compile_error(compiler, node->line, "too many arguments: %d (max 65535)", argc);
                 emit_c(compiler, OP_GET_GLOBAL, module_global, node->line);
                 for (int i = 0; i < node->child_count; i++) {
+                    if (node->children[i]->type == ND_CALL_ARG) continue;
                     compile_expression(compiler, node->children[i]);
                 }
-                emit_a(compiler, OP_CALL, (uint8_t)node->child_count, node->line);
+                emit_c(compiler, OP_CALL, argc, node->line);
+                if (named_arg >= 0) {
+                    Node* named = node->children[named_arg];
+                    compile_store(compiler, named, node->line);
+                }
                 break;
             }
 
+            int argc = 0;
+            int named_arg = -1;
+            for (int i = 0; i < node->child_count; i++) {
+                if (node->children[i]->type == ND_CALL_ARG) {
+                    named_arg = i;
+                } else {
+                    argc++;
+                }
+            }
+            if (argc > 65535)
+                compile_error(compiler, node->line, "too many arguments: %d (max 65535)", argc);
             int group = method_group_find(node->name, node->name_len);
             if (group >= 0) {
                 compile_expression(compiler, node->left);
                 for (int i = 0; i < node->child_count; i++) {
+                    if (node->children[i]->type == ND_CALL_ARG) continue;
                     compile_expression(compiler, node->children[i]);
                 }
-                emit_ac(compiler, OP_METHOD, (uint8_t)node->child_count, group, node->line);
+                emit_ac(compiler, OP_METHOD, (uint8_t)group, argc, node->line);
+                if (named_arg >= 0) {
+                    Node* named = node->children[named_arg];
+                    compile_store(compiler, named, node->line);
+                }
             } else {
                 // a method of a user defined class, the name is resolved at runtime
                 ObjString* str = string_new(compiler->vm, node->name, (size_t)node->name_len);
                 int name_constant = add_constant(compiler, value_obj(&str->obj));
                 compile_expression(compiler, node->left);
                 for (int i = 0; i < node->child_count; i++) {
+                    if (node->children[i]->type == ND_CALL_ARG) continue;
                     compile_expression(compiler, node->children[i]);
                 }
-                emit_ac(compiler, OP_METHOD_NAME, (uint8_t)node->child_count, name_constant,
+                emit_ac(compiler, OP_METHOD_NAME, name_constant, argc,
                         node->line);
+                if (named_arg >= 0) {
+                    Node* named = node->children[named_arg];
+                    compile_store(compiler, named, node->line);
+                }
             }
             break;
         }
@@ -2027,7 +2181,7 @@ static void compile_inline_call(Compiler* compiler, Node* call, FuncInfo* info) 
     int slots[MAX_INLINE_PARAMS];
     for (int i = 0; i < argc; i++) {
         Node* param = def->children[i];
-        slots[i] = add_local(compiler, param->name, param->name_len);
+        slots[i] = add_local(compiler, param->name, param->name_len, call->line);
     }
     // the values are moved from the stack into the locals: the last argument
     // is on the top of the stack
@@ -2042,7 +2196,7 @@ static void compile_inline_call(Compiler* compiler, Node* call, FuncInfo* info) 
     ctx.try_base = fn->try_depth;
     // the local that keeps the value of a return while the iterators of the
     // loops are removed
-    ctx.temp_slot = add_local(compiler, "__sps_ret", 9);
+    ctx.temp_slot = add_local(compiler, "__sps_ret", 9, call->line);
     fn->inlines[fn->inline_count++] = ctx;
 
     // the function cannot be inlined again while its body is compiled
@@ -2078,6 +2232,17 @@ static void compile_inline_call(Compiler* compiler, Node* call, FuncInfo* info) 
 static bool try_inline_call(Compiler* compiler, Node* call) {
     Node* callee = call->left;
     if (!callee || callee->type != ND_IDENT) return false;
+
+    // a local variable, upvalue or forced global with the same name shadows
+    // the module function: do not inline in that case
+    if (resolve_local_in(compiler->fn, callee->name, callee->name_len) >= 0) return false;
+    if (resolve_upvalue_in(compiler, compiler->fn, callee->name, callee->name_len, call->line) >= 0) return false;
+    for (int i = 0; i < compiler->forced_global_count; i++) {
+        if (compiler->forced_globals[i].name_len == callee->name_len &&
+            memcmp(compiler->forced_globals[i].name, callee->name, callee->name_len) == 0) {
+            return false;
+        }
+    }
 
     FuncInfo* info = func_registry_find(compiler, callee->name, callee->name_len);
     if (!info) return false;
@@ -2174,12 +2339,13 @@ static char* read_source_file(const char* path) {
     return buffer;
 }
 
-// Compiles the top level code of a module and returns the index of its
-// entry prototype.
-static int compile_module_body(Compiler* compiler, Node* ast) {
-    FunctionProto* entry = (FunctionProto*)arena_calloc(compiler->arena, 1, sizeof(FunctionProto));
-    entry->name = arena_strdup(compiler->arena, "<module>");
-    int entry_index = program_add_proto(compiler->program, entry);
+// Compiles the top level code of a module into a pre-allocated entry prototype.
+// The entry prototype must already be registered in the program so that
+// cyclic imports can reference it before the body is compiled.
+static void compile_module_body_into(Compiler* compiler, Node* ast, FunctionProto* entry) {
+    if (compiler->fn_depth + 1 >= MAX_FN_DEPTH) {
+        compile_error(compiler, 0, "too many nested modules");
+    }
 
     FunctionState* saved_fn = compiler->fn;
     FunctionState* fn = &compiler->fn_stack[compiler->fn_depth++];
@@ -2195,11 +2361,11 @@ static int compile_module_body(Compiler* compiler, Node* ast) {
     }
     emit_at(compiler, OP_NIL, ast->line);
     emit_at(compiler, OP_RETURN, ast->line);
+    peephole(entry);
     pop_scope(compiler, ast->line);
 
     compiler->fn_depth--;
     compiler->fn = saved_fn;
-    return entry_index;
 }
 
 // Finds a module that was imported with the given alias.
@@ -2230,6 +2396,57 @@ static bool resolve_module_member(Compiler* compiler, Node* target, int* global_
 }
 
 static void compile_import(Compiler* compiler, Node* node) {
+    // built-in math module: provides pi() and e()
+    if (strcmp(node->str_val, "math") == 0) {
+        ModuleInfo* module = NULL;
+        for (int i = 0; i < compiler->module_count; i++) {
+            if (strcmp(compiler->modules[i].path, "math") == 0) {
+                module = &compiler->modules[i];
+                break;
+            }
+        }
+        if (!module) {
+            if (compiler->module_count >= compiler->module_cap) {
+                int capacity = compiler->module_cap ? compiler->module_cap * 2 : 8;
+                compiler->modules = (ModuleInfo*)xrealloc(compiler->modules,
+                    sizeof(ModuleInfo) * (size_t)capacity);
+                compiler->module_cap = capacity;
+            }
+            module = &compiler->modules[compiler->module_count++];
+            memset(module, 0, sizeof(*module));
+            module->path = arena_strdup(compiler->arena, "math");
+            map_init(&module->globals);
+            map_init(&module->functions);
+            seed_module_globals(compiler, module);
+        }
+        const char* alias = node->name ? node->name : "math";
+        if (compiler->current->alias_count < (int)(sizeof(compiler->current->aliases) / sizeof(compiler->current->aliases[0]))) {
+            AliasInfo* alias_info = &compiler->current->aliases[compiler->current->alias_count++];
+            alias_info->alias = arena_strndup(compiler->arena, alias, (int)strlen(alias));
+            alias_info->module = (int)(module - compiler->modules);
+        }
+        return;
+    }
+
+    // built-in testtime module: auto-measures execution time on import
+    if (strcmp(node->str_val, "testtime") == 0) {
+        const char* alias = node->name ? node->name : "testtime";
+        if (compiler->current->alias_count < (int)(sizeof(compiler->current->aliases) / sizeof(compiler->current->aliases[0]))) {
+            AliasInfo* alias_info = &compiler->current->aliases[compiler->current->alias_count++];
+            alias_info->alias = arena_strndup(compiler->arena, alias, (int)strlen(alias));
+            alias_info->module = -1; // -1 marks the testtime builtin module
+        }
+        // emit a call to sps_testtime_init() at module scope
+        int native_idx = vm_find_native(compiler->vm, "testtime_init");
+        if (native_idx < 0) {
+            native_idx = vm_register_native(compiler->vm, "testtime_init", sps_testtime_init, NULL);
+        }
+        emit_c(compiler, OP_NATIVE, (int32_t)native_idx, node->line);
+        emit_a(compiler, OP_CALL, 0, node->line);
+        emit_at(compiler, OP_POP, node->line);
+        return;
+    }
+
     char* path = resolve_import_path(compiler, node->str_val);
 
     ModuleInfo* module = NULL;
@@ -2269,9 +2486,16 @@ static void compile_import(Compiler* compiler, Node* node) {
         map_init(&module->functions);
         seed_module_globals(compiler, module);
 
+        // allocate and register the entry prototype BEFORE compiling the body,
+        // so that cyclic imports can reference it
+        FunctionProto* entry = (FunctionProto*)arena_calloc(compiler->arena, 1, sizeof(FunctionProto));
+        entry->name = arena_strdup(compiler->arena, "<module>");
+        int entry_index = program_add_proto(compiler->program, entry);
+        module->entry_proto = entry_index;
+
         ModuleInfo* previous = compiler->current;
         compiler->current = module;
-        module->entry_proto = compile_module_body(compiler, ast);
+        compile_module_body_into(compiler, ast, entry);
         compiler->current = previous;
     }
 
@@ -2297,6 +2521,29 @@ bool compiler_compile(Program* program, VM* vm, Node* ast, const char* file_name
 
 bool compiler_compile_diagnostic(Program* program, VM* vm, Node* ast, const char* file_name) {
     return compiler_compile_ex(program, vm, ast, file_name, NULL, NULL);
+}
+
+// Dumps bytecode of a function prototype for debugging / --dump.
+void compiler_dump_bytecode(FunctionProto* proto) {
+    static const char* op_names[OP_COUNT] = {
+        "FORMAT", "IMPORT", "TRY", "TRY_END",
+        "CLASS", "GET_FIELD", "SET_FIELD", "CAST",
+        "CONST", "NIL", "TRUE", "FALSE", "POP", "DUP",
+        "GET_LOCAL", "GET_LOCAL_CONST", "GET_GLOBAL_CONST", "GET_LOCAL_ADD", "ADD_CONST", "SET_LOCAL", "GET_GLOBAL", "SET_GLOBAL",
+        "GET_UPVAL", "SET_UPVAL", "NATIVE",
+        "ADD", "SUB", "MUL", "DIV", "MOD", "NEG", "NOT",
+        "IN", "EQ", "NE", "LT", "LE", "GT", "GE",
+        "BITAND", "BITOR", "BITXOR", "SHL", "SHR",
+        "JMP", "JMP_IF_FALSE", "JMP_IF_TRUE",
+        "CALL", "METHOD", "METHOD_NAME", "ITER_INIT", "ITER_NEXT", "RETURN", "CLOSURE", "CLOSE_UPVAL", "LIST",
+        "DICT", "GET_INDEX", "GET_INDEX_KEEP", "SET_INDEX", "LEN"
+    };
+    if (!proto) return;
+    for (int i = 0; i < proto->code_len; i++) {
+        Instr* in = &proto->code[i];
+        fprintf(stdout, "  [%3d] %-20s a=%u c=%d @ line %d\n",
+                i, op_names[in->op], in->a, in->c, in->line);
+    }
 }
 
 bool compiler_compile_ex(Program* program, VM* vm, Node* ast, const char* file_name,

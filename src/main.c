@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 
 // the version of the language (src/api/api_version.c)
 const char* sps_version(void);
@@ -56,45 +57,11 @@ static char* read_file(const char* path) {
     return buffer;
 }
 
-static void dump_proto(Program* program, int index) {
-    FunctionProto* proto = program->protos[index];
-    printf("--- function '%s' (arity=%d locals=%d upvalues=%d) ---\n",
-           proto->name ? proto->name : "?", proto->arity, proto->stack_size, proto->upvalue_count);
-    for (int i = 0; i < proto->code_len; i++) {
-        Instr* instr = &proto->code[i];
-        printf("  %4d  %-16s", i, OP_NAMES[instr->op]);
-        switch (instr->op) {
-            case OP_CONST:
-            case OP_GET_LOCAL:
-            case OP_SET_LOCAL:
-            case OP_GET_GLOBAL:
-            case OP_SET_GLOBAL:
-            case OP_GET_UPVAL:
-            case OP_SET_UPVAL:
-            case OP_NATIVE:
-            case OP_JMP:
-            case OP_JMP_IF_FALSE:
-            case OP_JMP_IF_TRUE:
-            case OP_CLOSURE:
-            case OP_CLOSE_UPVAL:
-                printf(" %d", instr->c);
-                break;
-            case OP_CALL:
-            case OP_LIST:
-                printf(" %d", instr->a);
-                break;
-            default:
-                break;
-        }
-        printf("   ; line %d\n", instr->line);
-    }
-}
-
 static void dump_program(Program* program) {
     printf("Spectra3D Script bytecode dump\n");
     printf("globals: %d (builtins: %d)\n", program->global_count, program->builtin_count);
     for (int i = 0; i < program->proto_count; i++) {
-        dump_proto(program, i);
+        compiler_dump_bytecode(program->protos[i]);
     }
 }
 
@@ -334,6 +301,21 @@ int main(int argc, char** argv) {
             if (!output_path) {
                 make_output_path(source_path, default_path, sizeof(default_path));
                 output_path = default_path;
+            }
+            // ensure the output directory exists
+            char dir[512];
+            snprintf(dir, sizeof(dir), "%s", output_path);
+            char* last_slash = strrchr(dir, '/');
+            char* last_backslash = strrchr(dir, '\\');
+            char* sep = last_slash;
+            if (last_backslash && (!last_slash || last_backslash > last_slash)) sep = last_backslash;
+            if (sep) {
+                *sep = '\0';
+                #ifdef _WIN32
+                mkdir(dir);
+                #else
+                mkdir(dir, 0755);
+                #endif
             }
             if (!program_serialize(&program, output_path)) {
                 status = 1;
