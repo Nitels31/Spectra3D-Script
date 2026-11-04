@@ -18,7 +18,7 @@ set "CFLAGS=-std=c11 -O3 -march=native -fno-plt -Wall -Wextra -Wno-unused-parame
 set "CXXFLAGS=-std=c++17 -O3 -march=native -fno-plt -Wall -Wextra -static -Iinclude"
 )
 
-set "CORE=src/arena.c src/object.c src/dict.c src/methods.c src/spl.c src/spslib.c src/lexer.c src/parser.c src/compiler.c src/vm.c src/program.c src/builtins.c src/regex.c src/term.c"
+set "CORE=src/mem.c src/object.c src/dict.c src/methods.c src/spl.c src/spslib.c src/lexer.c src/parser.c src/compiler.c src/vm.c src/program.c src/builtins.c src/regex.c src/term.c"
 set "API=src/api/api_value.c src/api/api_context.c src/api/api_function.c src/api/api_class.c src/api/api_compiler.c src/api/api_version.c"
 
 if not exist bin mkdir bin
@@ -34,7 +34,7 @@ echo [build] bin/spsvm.exe
 if errorlevel 1 exit /b 1
 
 echo [build] bin/compilator.exe
-"%CC%" %CFLAGS% src/compilator.c src/lexer.c src/parser.c src/compiler.c src/program.c src/object.c src/arena.c src/vm.c src/term.c src/methods.c src/spslib.c src/dict.c src/builtins.c src/regex.c src/spl.c src/api/api_version.c src/api/api_compiler.c src/api/api_value.c src/api/api_context.c src/api/api_class.c src/api/api_function.c -o bin/compilator.exe
+"%CC%" %CFLAGS% src/main.c src/lexer.c src/parser.c src/compiler.c src/program.c src/object.c src/mem.c src/vm.c src/term.c src/methods.c src/spslib.c src/dict.c src/builtins.c src/regex.c src/spl.c src/api/api_version.c src/api/api_compiler.c src/api/api_value.c src/api/api_context.c src/api/api_class.c src/api/api_function.c -o bin/compilator.exe
 if errorlevel 1 exit /b 1
 
 echo [build] bin/libsps.a

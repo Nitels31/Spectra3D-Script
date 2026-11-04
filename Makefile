@@ -13,7 +13,7 @@ else
     CFLAGS = -std=c11 -O3 -flto -march=native -ffast-math -fno-plt -Wall -Wextra -Wno-unused-parameter -Wno-clobbered -static -Isrc -Iinclude
 endif
 
-CORE    = src/arena.c src/object.c src/dict.c src/methods.c src/spl.c src/spslib.c \
+CORE    = src/mem.c src/object.c src/dict.c src/methods.c src/spl.c src/spslib.c \
           src/lexer.c src/parser.c src/compiler.c src/vm.c src/program.c \
           src/builtins.c src/regex.c src/term.c
 API     = src/api/api_value.c src/api/api_context.c src/api/api_function.c \
