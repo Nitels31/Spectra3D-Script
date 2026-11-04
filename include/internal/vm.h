@@ -2,6 +2,7 @@
 #ifndef SPS_VM_H
 #define SPS_VM_H
 
+#include "internal/mem.h"
 #include "internal/program.h"
 
 #include <setjmp.h>
@@ -46,8 +47,9 @@ struct VM {
     Program*     program;
     Value*       stack;
     int          stack_top;
-    Value*       frame_arena;  // arena for the local slots of every frame
-    size_t       arena_top;    // used part of the arena
+    MemSystem    mem;          // hybrid memory system (replaces arena allocator for heap objects)
+    Value*       frame_arena;  // frame arena for local slots (allocated from mem system)
+    size_t       arena_top;    // used part of frame arena
     size_t       arena_cap;    // total capacity of frame arena
     CallFrame*   frames;
     int          frame_count;

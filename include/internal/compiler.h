@@ -13,7 +13,8 @@ typedef void (*SpsCompileErrorHandler)(void* user, int line, const char* message
 
 // Compiles the AST into the program. Returns false and prints a diagnostic
 // when the source code contains an error.
-bool compiler_compile(Program* program, VM* vm, Node* ast, const char* file_name);
+// opt_level: 0 = none, 1 = --o1, 2 = --o2, 3 = --o3 (loop unrolling).
+bool compiler_compile(Program* program, VM* vm, Node* ast, const char* file_name, int opt_level);
 
 // Dumps bytecode of a function prototype for debugging / --dump.
 void compiler_dump_bytecode(FunctionProto* proto);
@@ -22,8 +23,9 @@ void compiler_dump_bytecode(FunctionProto* proto);
 void peephole(FunctionProto* proto);
 
 // The same, but the errors are reported to the host instead of the console.
+// opt_level: 0 = none, 1 = --o1, 2 = --o2, 3 = --o3 (loop unrolling).
 bool compiler_compile_ex(Program* program, VM* vm, Node* ast, const char* file_name,
-                         SpsCompileErrorHandler on_error, void* user);
+                         SpsCompileErrorHandler on_error, void* user, int opt_level);
 
 // The same, but the errors are printed in the standard format
 // "file:line:column: error: message".

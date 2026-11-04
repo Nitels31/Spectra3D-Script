@@ -3,7 +3,7 @@
 #define SPS_PARSER_H
 
 #include "internal/ast.h"
-#include "internal/arena.h"
+#include "internal/mem.h"
 
 #include <setjmp.h>
 
@@ -12,7 +12,7 @@ typedef void (*SpsParseErrorHandler)(void* user, int line, const char* message);
 
 typedef struct {
     Lexer   lexer;
-    Arena*  arena;
+    MemSystem*  mem;
     Token   current;
     Token   previous;
     bool    had_error;
@@ -23,6 +23,6 @@ typedef struct {
 } Parser;
 
 // Returns NULL if a syntax error was found.
-Node* parser_parse(Parser* parser, Arena* arena, const char* source);
+Node* parser_parse(Parser* parser, MemSystem* mem, const char* source);
 
 #endif /* SPS_PARSER_H */

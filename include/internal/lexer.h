@@ -2,7 +2,7 @@
 #ifndef SPS_LEXER_H
 #define SPS_LEXER_H
 
-#include "internal/arena.h"
+#include "internal/mem.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -21,6 +21,7 @@ typedef enum {
     TK_CLASS,
     TK_STRUCT,
     TK_EXTENDS,
+    TK_LAZY,
     TK_SWITCH,
     TK_CASE,
     TK_DEFAULT,
@@ -103,14 +104,14 @@ typedef struct {
     const char* current;
     int         line;
     size_t      line_start; // the position of the beginning of the line
-    Arena*      arena;
+    MemSystem*      mem;
 } Lexer;
 
-void  lexer_init(Lexer* lexer, const char* source, Arena* arena);
+void  lexer_init(Lexer* lexer, const char* source, MemSystem* mem);
 Token lexer_next(Lexer* lexer);
 const char* token_type_name(TokenType type);
 
 // Processes the escape sequences of a string literal.
-char* lexer_unescape(Arena* arena, const char* text, int length);
+char* lexer_unescape(MemSystem* mem, const char* text, int length);
 
 #endif /* SPS_LEXER_H */

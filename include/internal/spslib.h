@@ -166,6 +166,10 @@ Value sps_print_magenta(VM* vm, int argc, Value* args, void* user);
 Value sps_print_bold(VM* vm, int argc, Value* args, void* user);
 Value sps_print_colored(VM* vm, int argc, Value* args, void* user);
 
+// Parses a HEX color string into RGB components.
+// Accepts "#RRGGBB", "RRGGBB", "#RGB", "RGB". Returns false on failure.
+bool parse_hex_color(const char* text, int* r, int* g, int* b);
+
 // GUI: lightweight, non-blocking windowing (ANSI terminal-based)
 Value sps_gui_window(VM* vm, int argc, Value* args, void* user);
 Value sps_gui_button(VM* vm, int argc, Value* args, void* user);

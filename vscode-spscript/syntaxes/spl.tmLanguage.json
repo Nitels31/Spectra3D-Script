@@ -1,14 +1,16 @@
 {
-  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "SPL",
   "scopeName": "source.spl",
   "patterns": [
     { "include": "#comments" },
     { "include": "#strings" },
     { "include": "#numbers" },
+    { "include": "#types" },
+    { "include": "#constants" },
     { "include": "#keys" },
     { "include": "#operators" },
-    { "include": "#punctuation" }
+    { "include": "#punctuation" },
+    { "include": "#variables" }
   ],
   "repository": {
     "comments": {
@@ -44,7 +46,7 @@
       "patterns": [
         {
           "name": "constant.character.escape.spl",
-          "match": "\\\\(n|t|r|b|f|0|\\\\|\"|')"
+          "match": "\\\\(n|t|r|b|f|0|e|x[0-9a-fA-F]{2}|\\\\|\"|')"
         }
       ]
     },
@@ -55,8 +57,28 @@
           "match": "\\b\\d+\\.\\d+([eE][+-]?\\d+)?\\b"
         },
         {
+          "name": "constant.numeric.hex.spl",
+          "match": "\\b0[xX][0-9a-fA-F]+\\b"
+        },
+        {
           "name": "constant.numeric.integer.spl",
           "match": "\\b\\d+\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.spl",
+          "match": "\\b(int|float|double|str|string|bool|list|dict|vec3|color)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.spl",
+          "match": "\\b(true|false|null|nil)\\b"
         }
       ]
     },
@@ -67,8 +89,8 @@
           "match": "\\b[A-Za-z_][A-Za-z0-9_.-]*(?=\\s*=)"
         },
         {
-          "name": "constant.language.spl",
-          "match": "\\b(true|false|nil|null)\\b"
+          "name": "variable.parameter.spl",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_.-]*\\b(?!=)"
         }
       ]
     },
@@ -77,14 +99,40 @@
         {
           "name": "keyword.operator.assignment.spl",
           "match": "="
+        },
+        {
+          "name": "keyword.operator.comparison.spl",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.arithmetic.spl",
+          "match": "\\+|-|\\*|/|%|\\*\\*"
+        },
+        {
+          "name": "keyword.operator.bitwise.spl",
+          "match": "&&|\\|\\||!|&|\\||\\^|~|<<|>>"
+        },
+        {
+          "name": "keyword.operator.dot.spl",
+          "match": "\\."
         }
       ]
     },
     "punctuation": {
       "patterns": [
         { "name": "punctuation.separator.spl", "match": "," },
+        { "name": "punctuation.separator.spl", "match": ":" },
         { "name": "punctuation.section.block.spl", "match": "[{}]" },
-        { "name": "punctuation.section.group.spl", "match": "[\\[\\]]" }
+        { "name": "punctuation.section.group.spl", "match": "[\\[\\]]" },
+        { "name": "punctuation.section.arrow.spl", "match": "->" }
+      ]
+    },
+    "variables": {
+      "patterns": [
+        {
+          "name": "variable.other.spl",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_.-]*\\b"
+        }
       ]
     }
   }

@@ -1,8 +1,8 @@
 // Unit test for peephole() in compiler.c
-// Compiles with: gcc -std=c11 -O0 -Wall -Wextra -Iinclude -Isrc tests\test_peephole.c src\compiler.c src\program.c src\arena.c src\object.c src\dict.c -o tests\test_peephole.exe
+// Compiles with: gcc -std=c11 -O0 -Wall -Wextra -Iinclude -Isrc tests\test_peephole.c src\compiler.c src\program.c src\mem.c src\object.c src\dict.c -o tests\test_peephole.exe
 #include "internal/compiler.h"
 #include "internal/program.h"
-#include "internal/arena.h"
+#include "internal/mem.h"
 #include "internal/value.h"
 #include "internal/vm.h"
 
@@ -28,13 +28,13 @@ static void expect(int cond, const char* msg) {
 //   3: JMP_IF_FALSE -> 1   (target = 1, middle of the GET_LOCAL+CONST+ADD triple)
 //   4: JMP -> 0
 static FunctionProto* build_proto(void) {
-    Arena arena;
-    arena_init(&arena);
+    MemSystem mem;
+    mem_system_init(&mem, NULL, 0);
 
-    FunctionProto* proto = (FunctionProto*)arena_alloc(&arena, sizeof(FunctionProto));
+    FunctionProto* proto = (FunctionProto*)mem_alloc(&mem, sizeof(FunctionProto));
     memset(proto, 0, sizeof(*proto));
     proto->name = "test";
-    proto->code = (Instr*)arena_alloc(&arena, sizeof(Instr) * 5);
+    proto->code = (Instr*)mem_alloc(&mem, sizeof(Instr) * 5);
     proto->code_cap = 5;
     proto->code_len = 5;
 
@@ -44,7 +44,7 @@ static FunctionProto* build_proto(void) {
     proto->code[3] = (Instr){ OP_JMP_IF_FALSE, 0, 0, 0, 1, 1 }; // c = 1 -> middle of triple
     proto->code[4] = (Instr){ OP_JMP,     0, 0, 0, 0, 1 };      // c = 0
 
-    (void)arena;
+    (void)mem;
     return proto;
 }
 

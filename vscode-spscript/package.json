@@ -1,12 +1,12 @@
 {
   "name": "spscript",
   "displayName": "Spectra3D Script",
-  "description": "Run, compile and debug .sps files (Spectra3D Script).",
-  "version": "0.1.0",
+  "description": "Run, compile and debug .sps files (Spectra3D Script). Clean syntax highlighting, diagnostics and commands.",
+  "version": "2.0.0",
   "publisher": "spectra3d",
   "license": "MIT",
   "engines": {
-    "vscode": "^1.75.0"
+    "vscode": "^1.80.0"
   },
   "categories": [
     "Programming Languages",
@@ -17,13 +17,14 @@
     "spectra3d",
     "spscript"
   ],
-    "activationEvents": [
-        "onLanguage:spscript",
-        "onCommand:spscript.runFile",
-        "onCommand:spscript.runWithArgs",
-        "onCommand:spscript.compileFile",
-        "onCommand:spscript.checkFile"
-    ],
+  "activationEvents": [
+    "onLanguage:spscript",
+    "onLanguage:spl",
+    "onCommand:spscript.runFile",
+    "onCommand:spscript.runWithArgs",
+    "onCommand:spscript.compileFile",
+    "onCommand:spscript.checkFile"
+  ],
   "main": "./extension.js",
   "contributes": {
     "languages": [
@@ -143,6 +144,16 @@
           "type": "string",
           "default": "",
           "markdownDescription": "Extra arguments passed to the compiler when running a file."
+        },
+        "spscript.enableDiagnostics": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show compiler errors and warnings in the Problems panel."
+        },
+        "spscript.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Automatically check the file for errors when saving."
         }
       }
     }

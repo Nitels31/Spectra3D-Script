@@ -33,6 +33,10 @@ int term_is_tty(FILE* stream);
 // Write the color escape code to the stream if it is a terminal.
 void term_color(FILE* stream, const char* code);
 
+// Write a 24-bit true color (RGB) escape code to the stream if it is a
+// terminal. Uses the ANSI "\033[38;2;r;g;bm" sequence.
+void term_color_rgb(FILE* stream, int r, int g, int b);
+
 // Write the reset escape code to the stream if it is a terminal.
 void term_reset(FILE* stream);
 

@@ -2,7 +2,7 @@
 #ifndef SPS_PROGRAM_H
 #define SPS_PROGRAM_H
 
-#include "internal/arena.h"
+#include "internal/mem.h"
 #include "internal/value.h"
 
 #include <stdint.h>
@@ -130,8 +130,8 @@ typedef struct {
 } ClassProto;
 
 typedef struct Program {
-    Arena           arena;
-    FunctionProto** protos;
+    MemSystem         mem;
+    FunctionProto**   protos;
     int             proto_count;
     int             proto_cap;
     ClassProto**    classes;
