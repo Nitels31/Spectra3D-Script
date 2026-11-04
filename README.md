@@ -41,6 +41,16 @@ bin\spsvm.exe out\hello.spc
 
 Without `-o` the program is compiled into `out/<name>.spc` and executed.
 
+### The standalone VM (`spsvm`)
+
+`bin\spsvm.exe` runs a compiled `.spc` file without the compiler:
+
+```bash
+bin\spsvm.exe out\hello.spc
+```
+
+Use it to test the logic of a script or to run precompiled bytecode.
+
 ---
 
 ## The language
@@ -179,6 +189,12 @@ class Point {
     def sum() {
         return self.x + self.y;
     }
+
+    def move(dx, dy) {
+        self.x = self.x + dx;
+        self.y = self.y + dy;
+        return self;
+    }
 }
 
 struct Vec2 {
@@ -286,6 +302,7 @@ print(unwrapOr(divide(1, 0), 0.0));   // 0.0 - the default for the error
 | `isOk(result)` / `isError(result)` | the check (bool)             |
 | `unwrap(result)` | the value, or a fatal error                |
 | `unwrapOr(result, default)` | the value, or the default        |
+
 Without `try` the error stops the program and prints the stack trace.
 
 ### Dictionaries
@@ -370,6 +387,15 @@ if "key" in {"key": 1} { ... }
 if "ell" in "hello" { ... }
 ```
 
+### Lazy imports
+
+A module is compiled and run only when one of its symbols is first used:
+
+```sps
+lazy import "modules/util.sps" as u;
+print(u.square(5));
+```
+
 ---
 
 ## The SPL format (Spectra3D)
@@ -445,6 +471,128 @@ An example of a level: `assets/level_01.spl`.
 
 ---
 
+## The SDK
+
+The SDK is produced by `build.bat` and copied to `out/sdk/`. It contains
+everything you need to embed **Spectra3D Script** into your engine (C++):
+
+| Path                    | What it is                                          |
+|-------------------------|-----------------------------------------------------|
+| `include/sps/`          | the public C API (7 headers)                        |
+| `include/spl/spl.hpp`   | the C++ reader and writer of the `.spl` format      |
+| `lib/libsps.a`          | the static library: the compiler + the VM + the API |
+| `bin/spsc.exe`          | the compiler (command line tool)                    |
+| `bin/spsvm.exe`         | the VM (runs compiled `.spc` bytecode)              |
+| `example/`              | a mini engine (`host_example.cpp`) + `game.sps`     |
+| `assets/`               | an example `.spl` data file                         |
+| `engine-api.md`         | the full reference of the engine API                |
+| `CMakeLists.txt`        | CMake example for the host example                  |
+
+### Integrating (5 lines)
+
+```cpp
+#include "sps/sps.h"
+
+SpsContext* context = sps_context_new();
+sps_context_set_error_handler(context, on_error, NULL);
+sps_register_function(context, "log", my_log, NULL);
+sps_context_exec_file(context, "assets/scripts/player.sps");
+```
+
+### CMake
+
+```cmake
+target_include_directories(MyEngine PRIVATE ${SPS_SDK}/include)
+target_link_libraries(MyEngine PRIVATE ${SPS_SDK}/lib/libsps.a)
+```
+
+### Plain Makefile
+
+```make
+CXXFLAGS += -I$(SPS_SDK)/include
+LDFLAGS  += $(SPS_SDK)/lib/libsps.a
+```
+
+The library is built with the C11 runtime of MinGW / MSYS2 and has no
+dependencies. If your engine uses a different runtime, rebuild the library
+from the sources of the language (the `src/` folder of the project).
+
+### The compiler is inside the library
+
+The compiler is **inside the library** — the host compiles the scripts itself:
+
+```cpp
+sps_context_exec_file(context, "assets/scripts/player.sps");   // compiles and runs
+```
+
+So the engine needs nothing else to run the `.sps` scripts.
+
+`bin/spsc.exe` is the same compiler as a command line tool, for the standalone
+scripts and the tests:
+
+```bash
+spsc.exe assets/scripts/player.sps -o assets/scripts/player.spc
+spsc.exe --repl                                    # the interactive mode
+```
+
+`bin/spsvm.exe` runs a compiled script without the engine — useful to test
+the logic of a script.
+
+> **Important:** the scripts of the game use the classes of the engine
+> (`Entity`, `Scene`, ...), and those names are registered by the host at
+> run time. The standalone `spsc.exe` does not know them, so `--check` of such
+> a script reports `undefined variable 'Scene'`. The scripts of the game are
+> compiled by the engine itself — that is the way to go, and it is also what
+> makes the hot reload possible:
+
+```cpp
+// the reload of the scripts without the restart of the engine
+SpsChunk* chunk = sps_compile_file(context, "assets/scripts/player.sps");
+sps_context_run(context, chunk);
+```
+
+### What the API gives you
+
+| Header                  | What it contains                                        |
+|-------------------------|---------------------------------------------------------|
+| `sps/sps.h`             | the main header, it includes the rest                  |
+| `sps/sps_types.h`       | `SpsValue`, `SpsContext`, the list of the types         |
+| `sps/sps_value.h`       | the constructors and the conversions of the values       |
+| `sps/sps_context.h`     | the context, the errors, the global variables            |
+| `sps/sps_function.h`    | the registration of the native functions, the calls      |
+| `sps/sps_class.h`       | the classes of the host: the objects, the methods, the properties |
+| `sps/sps_compiler.h`    | the compilation, the diagnostics, the bytecode           |
+
+* The **context** is an independent instance of the VM with its own globals.
+* The **native functions** are called from the scripts by their name.
+* The **classes of the host** give the scripts your own objects (userdata)
+  with the methods, the constructor and the properties.
+* The **calls into the script** let the host call a function of the script.
+* The **error handler** receives the errors instead of a fatal exit.
+* The **hot reload** is `sps_compile_file` + `sps_context_run` without
+  restarting the host.
+
+The full reference of the engine API — the classes, the functions and the
+hooks — is in `docs/engine-api.md` and `out/sdk/engine-api.md`.
+
+### The example
+
+`out/sdk/example/host_example.cpp` is a mini engine: it registers the classes
+`Entity`, `Scene`, `Camera`, `Light`, `Rigidbody`, `Collider`, `Trigger`,
+`AudioSource`, `Label`, `Button`, `Vector3`, `Color`, `Shader`, `Material`,
+`Quaternion`, `Matrix4` and the functions of the input, the sound, the time,
+the physics and the events.
+
+`out/sdk/example/game.sps` is the script of a game: the player, the coins, the
+triggers, the shaders and the sound.
+
+```bash
+g++ -std=c++17 -O2 -Iinclude out/sdk/example/host_example.cpp out/sdk/lib/libsps.a -o host_example
+./host_example out/sdk/example/game.sps
+```
+
+---
+
 ## The C API for the engine
 
 The language can be embedded into an application (a game engine) through a
@@ -489,9 +637,6 @@ The implementation is in `src/api/` (one file per part): `api_value.c`,
   (`sps_context_set_error_handler`).
 * **The hot reload** — `sps_compile_file` + `sps_context_run` without
   restarting the host.
-
-The full reference of the engine API — the classes, the functions and the
-hooks — is in `docs/engine-api.md`.
 
 ### The API of the engine
 
@@ -550,30 +695,25 @@ A full example: `examples/host/host_example.cpp` (a mini engine) and
  source.sps
      │
      ▼
- ┌──────────┐   tokens    ┌──────────┐    AST     ┌───────────┐
- │  lexer   │ ─────────► │  parser  │ ─────────► │ compiler  │
- └──────────┘            └──────────┘            └───────────┘
-   src/lexer.c             src/parser.c             src/compiler.c
-                                                         │ bytecode
-                                                         ▼
-                                                  ┌───────────┐
-                                                  │    VM     │
-                                                  └───────────┘
-                                                    src/vm.c
+┌──────────┐   tokens    ┌──────────┐    AST     ┌───────────┐
+│  lexer   │ ─────────► │  parser  │ ─────────► │ compiler  │
+└──────────┘            └──────────┘            └───────────┘
+  src/lexer.c             src/parser.c             src/compiler.c
+                                                          │ bytecode
+                                                          ▼
+                                                   ┌───────────┐
+                                                   │    VM     │
+                                                   └───────────┘
+                                                     src/vm.c
 ```
-
-> [!NOTE]
-> Internal headers (the ones that used to live in `src/`) have been moved to
-> `include/internal/`. Source files use `#include "internal/X.h"` which is
-> resolved via the `-Iinclude` compiler flag.
 
 | File              | What it does                                              |
 |-------------------|-----------------------------------------------------------|
-| `src/arena.c`     | the arena of the compiler: one free — no leaks            |
+| `src/mem.c`       | the memory system: arena-backed allocator, no leaks       |
 | `src/lexer.c`     | the tokenizer of `.sps`                                    |
 | `src/parser.c`    | recursive descent → AST                                    |
-| `src/compiler.c`  | AST → bytecode, the names, the local slots, the upvalues    |
-| `src/vm.c`        | the stack based virtual machine (computed goto)             |
+| `src/compiler.c`  | AST → bytecode, the names, the local slots, the upvalues   |
+| `src/vm.c`        | the stack based virtual machine (computed goto)            |
 | `src/object.c`    | the strings, the lists, the closures, the classes          |
 | `src/dict.c`      | the dictionary (a hash map with open addressing)           |
 | `src/methods.c`   | the methods of the types                                   |
@@ -582,6 +722,41 @@ A full example: `examples/host/host_example.cpp` (a mini engine) and
 | `src/builtins.c`  | the built-in functions                                     |
 | `src/program.c`   | the container of the program + `OpCode` enum + `OP_NAMES[]` + serialization of `.spc` |
 | `src/api/`        | the implementation of the public C API                     |
+| `src/regex.c`     | the regular expression engine (pure C11)                   |
+| `src/term.c`      | ANSI terminal color helpers                                |
+| `src/main.c`      | `spsc` entry point (the compiler CLI)                      |
+| `src/vm_main.c`   | `spsvm` entry point (the VM-only runner)                   |
+
+### Internal headers
+
+> [!NOTE]
+> Internal headers (the ones that used to live in `src/`) have been moved to
+> `include/internal/`. Source files use `#include "internal/X.h"` which is
+> resolved via the `-Iinclude` compiler flag.
+
+| Header | Description |
+|--------|-------------|
+| `include/internal/mem.h`     | the memory system (`MemSystem`, `mem_alloc`, `mem_realloc`, `mem_strdup`) |
+| `include/internal/arena.h`   | arena allocator (legacy, kept for compatibility) |
+| `include/internal/ast.h`     | all AST node types produced by the parser        |
+| `include/internal/builtins.h`| `BuiltinDef` struct and `SPS_BUILTINS[]`          |
+| `include/internal/compiler.h`| `sps_compile()` and related types                |
+| `include/internal/dict.h`    | `ObjDict` and hash map API                        |
+| `include/internal/lexer.h`   | `Lexer`, `Token`, and `TokenType` definitions     |
+| `include/internal/methods.h` | method group indices and the `vm_method_call()` dispatcher |
+| `include/internal/parser.h`  | `sps_parse()` and `ParseResult`                   |
+| `include/internal/program.h` | **`OpCode` enum**, `OP_NAMES[]`, `Instr`, `FunctionProto`, `ClassProto`, `Program` |
+| `include/internal/regex.h`   | `Regex` type and the regex API                   |
+| `include/internal/spl.h`     | internal SPL parser/writer API                    |
+| `include/internal/spslib.h`  | declarations for all standard library functions   |
+| `include/internal/term.h`    | ANSI escape code macros (`TERM_RED`, …)           |
+| `include/internal/value.h`   | `Value` tagged union, `ValueType` enum, object types |
+| `include/internal/vm.h`      | `VM` struct, `CallFrame`, `ErrorHandler`, and VM API |
+| `include/internal/api_internal.h` | internal bridge types: `SpsBinding`, `SpsProperty`, `SpsContext`, `SpsChunk` |
+
+> [!IMPORTANT]
+> These headers are **not** part of the public API. Host applications must
+> not include them directly. Use `include/sps/sps.h` instead.
 
 ### The format of `.spc`
 
@@ -597,6 +772,9 @@ A full example: `examples/host/host_example.cpp` (a mini engine) and
   a GC. All the heap objects live on the `vm->objects` list and are released
   **at once** when the virtual machine is stopped. The process does not leak
   memory.
+* **The memory system (`MemSystem`).** All allocations go through
+  `mem_alloc` / `mem_realloc` / `mem_strdup` backed by an arena. When the VM
+  is freed, `mem_system_release_all()` reclaims everything in one pass.
 * **The frame arena.** The local slots of all the active frames are taken from
   one buffer (`vm->frame_arena`). The return from a function is a single
   assignment `arena_top = slot_base`, without clearing the slots.
@@ -629,6 +807,13 @@ set "CFLAGS=-std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-clobbered -sta
 
 MSYS2 has `make` too (see the `Makefile`).
 
+Usage:
+
+```bat
+build.bat              # release build
+build.bat debug        # debug build
+```
+
 The build produces:
 
 | File                     | What it is                                     |
@@ -637,12 +822,16 @@ The build produces:
 | `bin/spsvm.exe`          | the virtual machine (runs the `.spc`)          |
 | `bin/libsps.a`           | the static library for the host                |
 | `bin/spl_compat_test.exe`| the test of the two SPL implementations        |
+| `bin/compilator.exe`     | the standalone PE32+ compiler generator        |
+| `bin/compilator_vm.exe`  | the compiler+VM combined binary                |
+
+The SDK is staged in `out/sdk/` — copy it to any engine project.
 
 ---
 
 ## The extension for VS Code
 
-The folder `vscode-spscript/` holds a ready extension: the syntax
+The folder `vscode-spscript/` holds a ready extension (v2.0.0): the syntax
 highlighting of `.sps`, the diagnostics of the compiler (the Problems panel),
 the auto completion and the run / compile commands.
 
@@ -652,7 +841,7 @@ Install it without npm:
 install_vscode_extension.bat
 ```
 
-or copy the folder to `%USERPROFILE%\.vscode\extensions\spscript-vscode-0.1.0`
+or copy the folder to `%USERPROFILE%\.vscode\extensions\spscript-vscode-2.0.0`
 and restart VS Code.
 
 > In PowerShell the variable is expanded as `$env:USERPROFILE`, not
@@ -818,6 +1007,39 @@ printBlue("Info: loading...")
 printColored("cyan", "value =", 42)
 ```
 
+### The math library
+
+| Function | What it does |
+|---|---|
+| `sqrt`, `sin`, `cos`, `tan`, `atan2`, `pow` | basic trigonometry and power |
+| `floor`, `ceil`, `round` | rounding |
+| `abs`, `min`, `max`, `sum` | aggregates |
+| `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh` | inverse and hyperbolic |
+| `exp`, `exp2`, `log`, `log10`, `log2` | exponentials and logarithms |
+| `gcd`, `lcm`, `is_prime`, `factorial` | number theory |
+| `mean`, `median` | statistics |
+| `random`, `random_range` | random numbers |
+| `pi`, `e`, `tau`, `inf`, `nan` | constants |
+
+### Physics and geometry
+
+| Function | What it does |
+|---|---|
+| `force`, `thrust`, `velocity`, `calc_time`, `distance`, `acceleration` | physics helpers |
+| `circle_area`, `circle_circumference`, `sphere_volume`, `sphere_surface_area` | circle / sphere |
+| `cube_volume`, `cube_surface_area`, `rectangle_area`, `triangle_area` | cube / rectangle / triangle |
+| `cylinder_volume`, `cylinder_surface_area` | cylinder |
+
+### ASCII art and GUI
+
+| Function | What it does |
+|---|---|
+| `printBox`, `printBanner`, `printTable`, `printProgressBar`, `printTree`, `printChart` | ASCII art printing |
+| `gui_window`, `gui_button`, `gui_label`, `gui_input` | create GUI widgets |
+| `gui_show`, `gui_poll`, `gui_close` | show, poll events, close the GUI |
+
+---
+
 ## The performance
 
 ```bash
@@ -861,4 +1083,5 @@ bin\spsc.exe --repl
 
 
 ### AUTHORS
+
 Nitels31 (Spectra 3D)
