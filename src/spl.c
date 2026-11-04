@@ -64,17 +64,13 @@ static ObjString* parse_string(SplParser* parser) {
 
     size_t capacity = 32;
     size_t length = 0;
-    char* buffer = (char*)malloc(capacity);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(&parser->vm->mem, capacity);
 
     while (parser->position < parser->length) {
         char c = parser->text[parser->position++];
         if (c == quote) {
             ObjString* result = string_new(parser->vm, buffer, length);
-            free(buffer);
+            mem_free(&parser->vm->mem, buffer);
             return result;
         }
         if (c == '\\' && parser->position < parser->length) {
@@ -97,12 +93,7 @@ static ObjString* parse_string(SplParser* parser) {
         }
         if (length + 1 >= capacity) {
             capacity *= 2;
-            char* grown = (char*)realloc(buffer, capacity);
-            if (!grown) {
-                free(buffer);
-                fprintf(stderr, "sps: out of memory\n");
-                exit(1);
-            }
+            char* grown = (char*)mem_realloc(&parser->vm->mem, buffer, capacity);
             buffer = grown;
         }
         buffer[length++] = c;
@@ -300,7 +291,7 @@ static void writer_init(SplWriter* writer) {
     writer->data = (char*)malloc(writer->capacity);
     if (!writer->data) {
         fprintf(stderr, "sps: out of memory\n");
-        exit(1);
+        abort();
     }
     writer->data[0] = '\0';
 }
@@ -312,7 +303,7 @@ static void writer_puts(SplWriter* writer, const char* text) {
         char* grown = (char*)realloc(writer->data, writer->capacity);
         if (!grown) {
             fprintf(stderr, "sps: out of memory\n");
-            exit(1);
+            abort();
         }
         writer->data = grown;
     }
@@ -379,13 +370,22 @@ static void write_value(SplWriter* writer, Value value, bool pretty, int indent,
             writer_puts(writer, buffer);
             break;
         }
-        case VAL_FLOAT:
-        case VAL_FLOAT32: {
+        case VAL_FLOAT: {
             char buffer[64];
             double number = value.as.number;
             for (int precision = 15; precision <= 17; precision++) {
                 snprintf(buffer, sizeof(buffer), "%.*g", precision, number);
                 if (strtod(buffer, NULL) == number) break;
+            }
+            writer_puts(writer, buffer);
+            break;
+        }
+        case VAL_FLOAT32: {
+            char buffer[64];
+            float single = (float)value.as.number;
+            for (int precision = 6; precision <= 9; precision++) {
+                snprintf(buffer, sizeof(buffer), "%.*g", precision, (double)single);
+                if ((float)strtod(buffer, NULL) == single) break;
             }
             writer_puts(writer, buffer);
             break;

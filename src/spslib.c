@@ -280,11 +280,7 @@ static ObjString* json_parse_string(JsonParser* parser) {
 
     size_t capacity = 16;
     size_t length = 0;
-    char* buffer = (char*)malloc(capacity);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(&parser->vm->mem, capacity);
 
     while (parser->text[parser->position] && parser->text[parser->position] != '"') {
         char c = parser->text[parser->position++];
@@ -307,8 +303,7 @@ static ObjString* json_parse_string(JsonParser* parser) {
                     unsigned int code = (unsigned int)strtoul(hex, NULL, 16);
                     if (length + 4 >= capacity) {
                         capacity *= 2;
-                        char* grown = (char*)realloc(buffer, capacity);
-                        if (!grown) { free(buffer); fprintf(stderr, "sps: out of memory\n"); exit(1); }
+                        char* grown = (char*)mem_realloc(&parser->vm->mem, buffer, capacity);
                         buffer = grown;
                     }
                     if (code < 0x80) {
@@ -328,8 +323,7 @@ static ObjString* json_parse_string(JsonParser* parser) {
         }
         if (length + 1 >= capacity) {
             capacity *= 2;
-            char* grown = (char*)realloc(buffer, capacity);
-            if (!grown) { free(buffer); fprintf(stderr, "sps: out of memory\n"); exit(1); }
+            char* grown = (char*)mem_realloc(&parser->vm->mem, buffer, capacity);
             buffer = grown;
         }
         buffer[length++] = c;
@@ -488,7 +482,7 @@ static void buffer_init(TextBuffer* buffer) {
     buffer->data = (char*)malloc(buffer->capacity);
     if (!buffer->data) {
         fprintf(stderr, "sps: out of memory\n");
-        exit(1);
+        abort();
     }
     buffer->data[0] = '\0';
 }
@@ -500,7 +494,7 @@ static void buffer_append(TextBuffer* buffer, const char* text, size_t length) {
         if (!grown) {
             free(buffer->data);
             fprintf(stderr, "sps: out of memory\n");
-            exit(1);
+            abort();
         }
         buffer->data = grown;
     }
@@ -711,11 +705,7 @@ ObjString* sps_format_value(VM* vm, Value value, const char* spec, int spec_leng
     if ((int)length < width) {
         size_t padding = (size_t)width - length;
         size_t total = length + padding;
-        char* result = (char*)malloc(total + 1);
-        if (!result) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        char* result = (char*)mem_alloc(&vm->mem, total + 1);
         if (left_align) {
             memcpy(result, buffer, length);
             memset(result + length, ' ', padding);
@@ -725,7 +715,7 @@ ObjString* sps_format_value(VM* vm, Value value, const char* spec, int spec_leng
         }
         result[total] = '\0';
         ObjString* str = string_new(vm, result, total);
-        free(result);
+        mem_free(&vm->mem, result);
         return str;
     }
 
@@ -735,11 +725,7 @@ ObjString* sps_format_value(VM* vm, Value value, const char* spec, int spec_leng
 // Replaces the fields of a template: {}, {0}, {name} and the format specs.
 ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args, int argc) {
     size_t capacity = (size_t)length + 64;
-    char* buffer = (char*)malloc(capacity);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(&vm->mem, capacity);
     size_t out = 0;
     int position = 0;
     int next_argument = 0;
@@ -749,8 +735,7 @@ ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args
         if (c == '{' && position + 1 < length && text[position + 1] == '{') {
             if (out + 2 >= capacity) {
                 capacity *= 2;
-                buffer = (char*)realloc(buffer, capacity);
-                if (!buffer) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+                buffer = (char*)mem_realloc(&vm->mem, buffer, capacity);
             }
             buffer[out++] = '{';
             position += 2;
@@ -759,8 +744,7 @@ ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args
         if (c == '}' && position + 1 < length && text[position + 1] == '}') {
             if (out + 2 >= capacity) {
                 capacity *= 2;
-                buffer = (char*)realloc(buffer, capacity);
-                if (!buffer) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+                buffer = (char*)mem_realloc(&vm->mem, buffer, capacity);
             }
             buffer[out++] = '}';
             position += 2;
@@ -769,8 +753,7 @@ ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args
         if (c != '{') {
             if (out + 2 >= capacity) {
                 capacity *= 2;
-                buffer = (char*)realloc(buffer, capacity);
-                if (!buffer) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+                buffer = (char*)mem_realloc(&vm->mem, buffer, capacity);
             }
             buffer[out++] = c;
             position++;
@@ -844,8 +827,7 @@ ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args
         size_t needed = out + piece->len + 2;
         if (needed >= capacity) {
             while (needed >= capacity) capacity *= 2;
-            buffer = (char*)realloc(buffer, capacity);
-            if (!buffer) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+            buffer = (char*)mem_realloc(&vm->mem, buffer, capacity);
         }
         memcpy(buffer + out, piece->chars, piece->len);
         out += piece->len;
@@ -1818,8 +1800,7 @@ Value sps_median(VM* vm, int argc, Value* args, void* user) {
             vm_runtime_error(vm, 0, "median() list must contain only numbers");
     }
     // copy and sort
-    double* vals = (double*)malloc(sizeof(double) * list->count);
-    if (!vals) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+    double* vals = (double*)mem_alloc(&vm->mem, sizeof(double) * list->count);
     for (uint32_t i = 0; i < list->count; i++) vals[i] = arg_number(vm, list->items[i], "median");
     for (uint32_t i = 0; i < list->count - 1; i++) {
         for (uint32_t j = i + 1; j < list->count; j++) {
@@ -2119,13 +2100,6 @@ static GuiWindow* g_windows = NULL;
 static int g_window_count = 0;
 static int g_window_cap = 0;
 
-static GuiWindow* find_window(void* ptr) {
-    for (int i = 0; i < g_window_count; i++) {
-        if (&g_windows[i] == ptr) return &g_windows[i];
-    }
-    return NULL;
-}
-
 Value sps_gui_window(VM* vm, int argc, Value* args, void* user) {
     (void)vm;
     (void)user;
@@ -2141,14 +2115,12 @@ Value sps_gui_window(VM* vm, int argc, Value* args, void* user) {
 
     if (g_window_count >= g_window_cap) {
         int cap = g_window_cap ? g_window_cap * 2 : 4;
-        g_windows = (GuiWindow*)realloc(g_windows, sizeof(GuiWindow) * cap);
-        if (!g_windows) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+        g_windows = (GuiWindow*)mem_realloc(&vm->mem, g_windows, sizeof(GuiWindow) * cap);
         g_window_cap = cap;
     }
     GuiWindow* win = &g_windows[g_window_count++];
     memset(win, 0, sizeof(*win));
-    win->title = (char*)malloc(strlen(title) + 1);
-    if (!win->title) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+    win->title = (char*)mem_alloc(&vm->mem, strlen(title) + 1);
     strcpy(win->title, title);
     win->width = width;
     win->height = height;
@@ -2156,8 +2128,7 @@ Value sps_gui_window(VM* vm, int argc, Value* args, void* user) {
     win->y = 2;
     win->visible = true;
     win->widget_cap = 4;
-    win->widgets = (Widget*)malloc(sizeof(Widget) * win->widget_cap);
-    if (!win->widgets) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+    win->widgets = (Widget*)mem_alloc(&vm->mem, sizeof(Widget) * win->widget_cap);
     return value_nil();
 }
 
@@ -2171,6 +2142,7 @@ Value sps_gui_button(VM* vm, int argc, Value* args, void* user) {
     int x = (int)args[1].as.integer;
     int y = (int)args[2].as.integer;
     const char* text = ((ObjString*)args[3].as.obj)->chars;
+    if (!text) text = "";
     int w = (argc > 4 && args[4].type == VAL_INT) ? (int)args[4].as.integer : (int)strlen(text) + 4;
 
     GuiWindow* win = NULL;
@@ -2181,16 +2153,19 @@ Value sps_gui_button(VM* vm, int argc, Value* args, void* user) {
 
     if (win->widget_count >= win->widget_cap) {
         int cap = win->widget_cap * 2;
-        win->widgets = (Widget*)realloc(win->widgets, sizeof(Widget) * cap);
-        if (!win->widgets) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+        win->widgets = (Widget*)mem_realloc(&vm->mem, win->widgets, sizeof(Widget) * cap);
         win->widget_cap = cap;
     }
     Widget* wdg = &win->widgets[win->widget_count++];
     memset(wdg, 0, sizeof(*wdg));
     wdg->type = 0; // button
     wdg->x = x; wdg->y = y; wdg->width = w; wdg->height = 1;
-    strncpy(wdg->text, text, sizeof(wdg->text) - 1);
-    wdg->text[sizeof(wdg->text) - 1] = '\0';
+    {
+        size_t n = strlen(text);
+        if (n > sizeof(wdg->text) - 1) n = sizeof(wdg->text) - 1;
+        memcpy(wdg->text, text, n);
+        wdg->text[n] = '\0';
+    }
     return value_nil();
 }
 
@@ -2203,6 +2178,7 @@ Value sps_gui_label(VM* vm, int argc, Value* args, void* user) {
     int x = (int)args[1].as.integer;
     int y = (int)args[2].as.integer;
     const char* text = ((ObjString*)args[3].as.obj)->chars;
+    if (!text) text = "";
 
     GuiWindow* win = NULL;
     for (int i = 0; i < g_window_count; i++) {
@@ -2212,16 +2188,19 @@ Value sps_gui_label(VM* vm, int argc, Value* args, void* user) {
 
     if (win->widget_count >= win->widget_cap) {
         int cap = win->widget_cap * 2;
-        win->widgets = (Widget*)realloc(win->widgets, sizeof(Widget) * cap);
-        if (!win->widgets) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+        win->widgets = (Widget*)mem_realloc(&vm->mem, win->widgets, sizeof(Widget) * cap);
         win->widget_cap = cap;
     }
     Widget* wdg = &win->widgets[win->widget_count++];
     memset(wdg, 0, sizeof(*wdg));
     wdg->type = 1; // label
     wdg->x = x; wdg->y = y; wdg->width = (int)strlen(text); wdg->height = 1;
-    strncpy(wdg->text, text, sizeof(wdg->text) - 1);
-    wdg->text[sizeof(wdg->text) - 1] = '\0';
+    {
+        size_t n = strlen(text);
+        if (n > sizeof(wdg->text) - 1) n = sizeof(wdg->text) - 1;
+        memcpy(wdg->text, text, n);
+        wdg->text[n] = '\0';
+    }
     return value_nil();
 }
 
@@ -2243,8 +2222,7 @@ Value sps_gui_input(VM* vm, int argc, Value* args, void* user) {
 
     if (win->widget_count >= win->widget_cap) {
         int cap = win->widget_cap * 2;
-        win->widgets = (Widget*)realloc(win->widgets, sizeof(Widget) * cap);
-        if (!win->widgets) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+        win->widgets = (Widget*)mem_realloc(&vm->mem, win->widgets, sizeof(Widget) * cap);
         win->widget_cap = cap;
     }
     Widget* wdg = &win->widgets[win->widget_count++];
@@ -2398,6 +2376,32 @@ const char* name = ((ObjString*)args[0].as.obj)->chars;
     return value_nil();
 }
 
+// Parses a HEX color string into RGB components.
+// Accepts "#RRGGBB", "RRGGBB", "#RGB", "RGB". Returns false on failure.
+bool parse_hex_color(const char* text, int* r, int* g, int* b) {
+    const char* p = text;
+    if (*p == '#') p++;
+
+    size_t len = strlen(p);
+    if (len == 6) {
+        unsigned int rv, gv, bv;
+        if (sscanf(p, "%02x%02x%02x", &rv, &gv, &bv) == 3) {
+            *r = (int)rv; *g = (int)gv; *b = (int)bv;
+            return true;
+        }
+        return false;
+    }
+    if (len == 3) {
+        unsigned int rv, gv, bv;
+        if (sscanf(p, "%1x%1x%1x", &rv, &gv, &bv) == 3) {
+            *r = (int)(rv * 17); *g = (int)(gv * 17); *b = (int)(bv * 17);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 // ------------------------------------------------------------------
 // ASCII art print variants
 // ------------------------------------------------------------------
@@ -2473,8 +2477,7 @@ Value sps_print_table(VM* vm, int argc, Value* args, void* user) {
     int col_count = (int)headers->count;
     if (col_count == 0) return value_nil();
 
-    int* widths = (int*)malloc(sizeof(int) * col_count);
-    if (!widths) { fprintf(stderr, "sps: out of memory\n"); exit(1); }
+    int* widths = (int*)mem_alloc(&vm->mem, sizeof(int) * col_count);
     for (int c = 0; c < col_count; c++) {
         Value h = headers->items[c];
         int w = (h.type == VAL_STRING) ? str_display_width(((ObjString*)h.as.obj)->chars) : 8;

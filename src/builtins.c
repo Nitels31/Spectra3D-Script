@@ -51,16 +51,12 @@ static Value builtin_int(VM* vm, int argc, Value* args, void* user) {
     if (value.type == VAL_BOOL) return value_int(value.as.boolean ? 1 : 0);
     if (value.type == VAL_STRING) {
         ObjString* str = (ObjString*)value.as.obj;
-        char* buffer = (char*)malloc(str->len + 1);
-        if (!buffer) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        char* buffer = (char*)mem_alloc(&vm->mem, str->len + 1);
         memcpy(buffer, str->chars, str->len);
         buffer[str->len] = '\0';
         char* end = NULL;
         long long parsed = strtoll(buffer, &end, 10);
-        free(buffer);
+        mem_free(&vm->mem, buffer);
         if (end == buffer) vm_runtime_error(vm, 0, "int() cannot parse this string");
         return value_int((int64_t)parsed);
     }
@@ -76,16 +72,12 @@ static Value builtin_float(VM* vm, int argc, Value* args, void* user) {
     if (value.type == VAL_INT) return value_float32((double)value.as.integer);
     if (value.type == VAL_STRING) {
         ObjString* str = (ObjString*)value.as.obj;
-        char* buffer = (char*)malloc(str->len + 1);
-        if (!buffer) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        char* buffer = (char*)mem_alloc(&vm->mem, str->len + 1);
         memcpy(buffer, str->chars, str->len);
         buffer[str->len] = '\0';
         char* end = NULL;
         double parsed = strtod(buffer, &end);
-        free(buffer);
+        mem_free(&vm->mem, buffer);
         if (end == buffer) vm_runtime_error(vm, 0, "float() cannot parse this string");
         return value_float32(parsed);
     }
@@ -101,16 +93,12 @@ static Value builtin_double(VM* vm, int argc, Value* args, void* user) {
     if (value.type == VAL_INT) return value_float((double)value.as.integer);
     if (value.type == VAL_STRING) {
         ObjString* str = (ObjString*)value.as.obj;
-        char* buffer = (char*)malloc(str->len + 1);
-        if (!buffer) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        char* buffer = (char*)mem_alloc(&vm->mem, str->len + 1);
         memcpy(buffer, str->chars, str->len);
         buffer[str->len] = '\0';
         char* end = NULL;
         double parsed = strtod(buffer, &end);
-        free(buffer);
+        mem_free(&vm->mem, buffer);
         if (end == buffer) vm_runtime_error(vm, 0, "double() cannot parse this string");
         return value_float(parsed);
     }
@@ -156,27 +144,18 @@ static Value builtin_input(VM* vm, int argc, Value* args, void* user) {
 
     size_t capacity = 64;
     size_t length = 0;
-    char* buffer = (char*)malloc(capacity);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(&vm->mem, capacity);
     int c;
     while ((c = getchar()) != EOF && c != '\n') {
         if (length + 1 >= capacity) {
             capacity *= 2;
-            char* grown = (char*)realloc(buffer, capacity);
-            if (!grown) {
-                free(buffer);
-                fprintf(stderr, "sps: out of memory\n");
-                exit(1);
-            }
+            char* grown = (char*)mem_realloc(&vm->mem, buffer, capacity);
             buffer = grown;
         }
         buffer[length++] = (char)c;
     }
     ObjString* result = string_new(vm, buffer, length);
-    free(buffer);
+    mem_free(&vm->mem, buffer);
     return value_obj(&result->obj);
 }
 

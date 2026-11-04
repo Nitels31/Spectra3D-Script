@@ -24,6 +24,33 @@ static ObjString* receiver_string(VM* vm, Value receiver, const char* method) {
     return (ObjString*)receiver.as.obj;
 }
 
+// Maps a color name to RGB. Returns false when the name is unknown.
+static bool color_name_to_rgb(const char* name, int* r, int* g, int* b) {
+    if      (strcmp(name, "red")     == 0) { *r = 255; *g = 0;   *b = 0;   return true; }
+    else if (strcmp(name, "green")   == 0) { *r = 0;   *g = 255; *b = 0;   return true; }
+    else if (strcmp(name, "blue")    == 0) { *r = 0;   *g = 0;   *b = 255; return true; }
+    else if (strcmp(name, "yellow")  == 0) { *r = 255; *g = 255; *b = 0;   return true; }
+    else if (strcmp(name, "magenta") == 0) { *r = 255; *g = 0;   *b = 255; return true; }
+    else if (strcmp(name, "cyan")    == 0) { *r = 0;   *g = 255; *b = 255; return true; }
+    else if (strcmp(name, "white")   == 0) { *r = 255; *g = 255; *b = 255; return true; }
+    else if (strcmp(name, "black")   == 0) { *r = 0;   *g = 0;   *b = 0;   return true; }
+    else if (strcmp(name, "orange")  == 0) { *r = 255; *g = 165; *b = 0;   return true; }
+    else if (strcmp(name, "purple")  == 0) { *r = 128; *g = 0;   *b = 128; return true; }
+    else if (strcmp(name, "pink")    == 0) { *r = 255; *g = 192; *b = 203; return true; }
+    else if (strcmp(name, "gray")    == 0) { *r = 128; *g = 128; *b = 128; return true; }
+    else if (strcmp(name, "grey")    == 0) { *r = 128; *g = 128; *b = 128; return true; }
+    return false;
+}
+
+// Resolves a single color argument: either a color name string ("red") or a
+// HEX string ("#FF0000", "FF0000", "#F00"). Returns false on failure.
+static bool resolve_color_arg(VM* vm, Value arg, const char* method, int* r, int* g, int* b) {
+    if (arg.type != VAL_STRING) return false;
+    const char* text = ((ObjString*)arg.as.obj)->chars;
+    if (color_name_to_rgb(text, r, g, b)) return true;
+    return parse_hex_color(text, r, g, b);
+}
+
 static ObjList* receiver_list(VM* vm, Value receiver, const char* method) {
     if (receiver.type != VAL_LIST) {
         vm_runtime_error(vm, 0, "'%s' expects a list", method);
@@ -45,34 +72,26 @@ static ObjDict* receiver_dict(VM* vm, Value receiver, const char* method) {
 static Value string_upper(VM* vm, int argc, Value* args, void* user) {
     (void)argc;
     ObjString* str = receiver_string(vm, args[0], "upper");
-    char* buffer = (char*)malloc(str->len + 1);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(&vm->mem, str->len + 1);
     for (uint32_t i = 0; i < str->len; i++) {
         char c = str->chars[i];
         buffer[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
     }
     ObjString* result = string_new(vm, buffer, str->len);
-    free(buffer);
+    mem_free(&vm->mem, buffer);
     return value_obj(&result->obj);
 }
 
 static Value string_lower(VM* vm, int argc, Value* args, void* user) {
     (void)argc;
     ObjString* str = receiver_string(vm, args[0], "lower");
-    char* buffer = (char*)malloc(str->len + 1);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(&vm->mem, str->len + 1);
     for (uint32_t i = 0; i < str->len; i++) {
         char c = str->chars[i];
         buffer[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
     }
     ObjString* result = string_new(vm, buffer, str->len);
-    free(buffer);
+    mem_free(&vm->mem, buffer);
     return value_obj(&result->obj);
 }
 
@@ -124,11 +143,7 @@ static Value string_replace(VM* vm, int argc, Value* args, void* user) {
     if (from->len == 0) vm_runtime_error(vm, 0, "'replace' pattern must not be empty");
 
     size_t capacity = str->len + 1;
-    char* buffer = (char*)malloc(capacity);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(&vm->mem, capacity);
     size_t length = 0;
     for (uint32_t i = 0; i < str->len;) {
         if (i + from->len <= str->len && memcmp(str->chars + i, from->chars, from->len) == 0) {
@@ -236,11 +251,19 @@ static Value string_isspace(VM* vm, int argc, Value* args, void* user) {
 }
 
 static Value string_color(VM* vm, int argc, Value* args, void* user) {
-    if (argc < 4) vm_runtime_error(vm, 0, "'color' expects 3 arguments (r, g, b)");
     ObjString* str = receiver_string(vm, args[0], "color");
-    int r = (int)arg_number(vm, args[1], "color");
-    int g = (int)arg_number(vm, args[2], "color");
-    int b = (int)arg_number(vm, args[3], "color");
+    int r = 255, g = 255, b = 255;
+    if (argc == 2 && args[1].type == VAL_STRING) {
+        if (!resolve_color_arg(vm, args[1], "color", &r, &g, &b)) {
+            vm_runtime_error(vm, 0, "'color' unknown color name or invalid HEX: '%s'",
+                             ((ObjString*)args[1].as.obj)->chars);
+        }
+    } else {
+        if (argc < 4) vm_runtime_error(vm, 0, "'color' expects 3 arguments (r, g, b) or 1 color/HEX string");
+        r = (int)arg_number(vm, args[1], "color");
+        g = (int)arg_number(vm, args[2], "color");
+        b = (int)arg_number(vm, args[3], "color");
+    }
     if (r < 0) r = 0;
     if (r > 255) r = 255;
     if (g < 0) g = 0;
@@ -250,27 +273,31 @@ static Value string_color(VM* vm, int argc, Value* args, void* user) {
     char buffer[64];
     int n = snprintf(buffer, sizeof(buffer), "\x1b[38;2;%d;%d;%dm", r, g, b);
     size_t total = (size_t)n + str->len + 4;
-    char* result = (char*)malloc(total + 1);
-    if (!result) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* result = (char*)mem_alloc(&vm->mem, total + 1);
     memcpy(result, buffer, (size_t)n);
     memcpy(result + n, str->chars, str->len);
     memcpy(result + n + str->len, "\x1b[0m", 4);
     result[total] = '\0';
     ObjString* out = string_new(vm, result, (int)total);
-    free(result);
+    mem_free(&vm->mem, result);
     return value_obj(&out->obj);
 }
 
 static Value number_color(VM* vm, int argc, Value* args, void* user) {
-    if (argc < 4) vm_runtime_error(vm, 0, "'color' expects 3 arguments (r, g, b)");
     Value receiver = args[0];
     ObjString* str = string_from_value(vm, receiver);
-    int r = (int)arg_number(vm, args[1], "color");
-    int g = (int)arg_number(vm, args[2], "color");
-    int b = (int)arg_number(vm, args[3], "color");
+    int r = 255, g = 255, b = 255;
+    if (argc == 2 && args[1].type == VAL_STRING) {
+        if (!resolve_color_arg(vm, args[1], "color", &r, &g, &b)) {
+            vm_runtime_error(vm, 0, "'color' unknown color name or invalid HEX: '%s'",
+                             ((ObjString*)args[1].as.obj)->chars);
+        }
+    } else {
+        if (argc < 4) vm_runtime_error(vm, 0, "'color' expects 3 arguments (r, g, b) or 1 color/HEX string");
+        r = (int)arg_number(vm, args[1], "color");
+        g = (int)arg_number(vm, args[2], "color");
+        b = (int)arg_number(vm, args[3], "color");
+    }
     if (r < 0) r = 0;
     if (r > 255) r = 255;
     if (g < 0) g = 0;
@@ -280,17 +307,13 @@ static Value number_color(VM* vm, int argc, Value* args, void* user) {
     char buffer[64];
     int n = snprintf(buffer, sizeof(buffer), "\x1b[38;2;%d;%d;%dm", r, g, b);
     size_t total = (size_t)n + str->len + 4;
-    char* result = (char*)malloc(total + 1);
-    if (!result) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* result = (char*)mem_alloc(&vm->mem, total + 1);
     memcpy(result, buffer, (size_t)n);
     memcpy(result + n, str->chars, str->len);
     memcpy(result + n + str->len, "\x1b[0m", 4);
     result[total] = '\0';
     ObjString* out = string_new(vm, result, (int)total);
-    free(result);
+    mem_free(&vm->mem, result);
     return value_obj(&out->obj);
 }
 
@@ -437,26 +460,17 @@ static Value list_join(VM* vm, int argc, Value* args, void* user) {
     ObjString* separator = receiver_string(vm, args[1], "join");
 
     size_t capacity = 16;
-    char* buffer = (char*)malloc(capacity);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(&vm->mem, capacity);
     size_t length = 0;
     for (uint32_t i = 0; i < list->count; i++) {
         if (list->items[i].type != VAL_STRING) {
-            free(buffer);
+            mem_free(&vm->mem, buffer);
             vm_runtime_error(vm, 0, "'join' expects a list of strings");
         }
         ObjString* item = (ObjString*)list->items[i].as.obj;
         while (length + item->len + separator->len + 1 > capacity) {
             capacity *= 2;
-            char* grown = (char*)realloc(buffer, capacity);
-            if (!grown) {
-                free(buffer);
-                fprintf(stderr, "sps: out of memory\n");
-                exit(1);
-            }
+            char* grown = (char*)mem_realloc(&vm->mem, buffer, capacity);
             buffer = grown;
         }
         memcpy(buffer + length, item->chars, item->len);
@@ -630,7 +644,7 @@ void methods_init(void) {
         if (group < 0) {
             if (group_count >= MAX_GROUPS) {
                 fprintf(stderr, "sps: too many method groups\n");
-                exit(1);
+                abort();
             }
             group = group_count++;
             groups[group].name = (char*)method->name;

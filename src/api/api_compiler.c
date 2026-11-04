@@ -78,7 +78,7 @@ SpsChunk* sps_compile(SpsContext* context, const char* source, const char* chunk
     parser.on_error = parse_error_handler;
     parser.error_user = context;
 
-    Node* ast = parser_parse(&parser, &chunk->program.arena, source);
+    Node* ast = parser_parse(&parser, &chunk->program.mem, source);
     if (!ast) {
         program_release(&chunk->program);
         free(chunk->name);
@@ -87,7 +87,7 @@ SpsChunk* sps_compile(SpsContext* context, const char* source, const char* chunk
     }
 
     if (!compiler_compile_ex(&chunk->program, context->vm, ast, chunk->name,
-                             compile_error_handler, context)) {
+                             compile_error_handler, context, 0)) {
         program_release(&chunk->program);
         free(chunk->name);
         free(chunk);

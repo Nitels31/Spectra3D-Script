@@ -33,7 +33,7 @@ _Static_assert(sizeof(OP_NAMES) / sizeof(OP_NAMES[0]) == OP_COUNT,
 
 void program_init(Program* program) {
     memset(program, 0, sizeof(*program));
-    arena_init(&program->arena);
+    mem_system_init(&program->mem, NULL, 0);
     program->builtin_count = SPS_BUILTIN_COUNT;
 }
 
@@ -43,23 +43,20 @@ void program_release(Program* program) {
         free(proto->code);
         free(proto->constants);
         free(proto->upvalues);
+        free(proto->name);
     }
     free(program->protos);
     free(program->classes);
     free(program->global_names);
-    arena_release(&program->arena);
+    mem_system_release_all(&program->mem);
     memset(program, 0, sizeof(*program));
 }
 
 int program_add_proto(Program* program, FunctionProto* proto) {
     if (program->proto_count == program->proto_cap) {
         int capacity = program->proto_cap ? program->proto_cap * 2 : 16;
-        program->protos = (FunctionProto**)realloc(program->protos,
-                                                   sizeof(FunctionProto*) * (size_t)capacity);
-        if (!program->protos) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        program->protos = (FunctionProto**)mem_realloc(&program->mem, program->protos,
+                                                       sizeof(FunctionProto*) * (size_t)capacity);
         program->proto_cap = capacity;
     }
     program->protos[program->proto_count] = proto;
@@ -69,12 +66,8 @@ int program_add_proto(Program* program, FunctionProto* proto) {
 int program_add_class(Program* program, ClassProto* klass) {
     if (program->class_count == program->class_cap) {
         int capacity = program->class_cap ? program->class_cap * 2 : 8;
-        program->classes = (ClassProto**)realloc(program->classes,
-                                                 sizeof(ClassProto*) * (size_t)capacity);
-        if (!program->classes) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        program->classes = (ClassProto**)mem_realloc(&program->mem, program->classes,
+                                                     sizeof(ClassProto*) * (size_t)capacity);
         program->class_cap = capacity;
     }
     program->classes[program->class_count] = klass;
@@ -83,15 +76,11 @@ int program_add_class(Program* program, ClassProto* klass) {
 
 void program_add_global_name(Program* program, const char* name, int len) {    if (program->global_count == program->global_cap) {
         int capacity = program->global_cap ? program->global_cap * 2 : 32;
-        program->global_names = (char**)realloc(program->global_names,
-                                                 sizeof(char*) * (size_t)capacity);
-        if (!program->global_names) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        program->global_names = (char**)mem_realloc(&program->mem, program->global_names,
+                                                     sizeof(char*) * (size_t)capacity);
         program->global_cap = capacity;
     }
-    program->global_names[program->global_count] = arena_strndup(&program->arena, name, (size_t)len);
+    program->global_names[program->global_count] = mem_strndup(&program->mem, name, (size_t)len);
     program->global_count++;
 }
 
@@ -313,15 +302,15 @@ bool program_deserialize(Program* program, VM* vm, const char* path) {
     for (uint32_t i = 0; i < proto_count; i++) {
         uint32_t name_len = 0;
         if (!read_u32(file, &name_len)) goto corrupted;
-        char* name = arena_strndup(&program->arena, "", 0);
+        char* name = mem_strndup(&program->mem, "", 0);
         if (name_len) {
             char* raw = (char*)malloc(name_len);
             if (!raw || fread(raw, 1, name_len, file) != name_len) { free(raw); goto corrupted; }
-            name = arena_strndup(&program->arena, raw, name_len);
+            name = mem_strndup(&program->mem, raw, name_len);
             free(raw);
         }
 
-        FunctionProto* proto = (FunctionProto*)arena_calloc(&program->arena, 1, sizeof(FunctionProto));
+        FunctionProto* proto = (FunctionProto*)mem_calloc(&program->mem, 1, sizeof(FunctionProto));
         proto->name = name;
 
         int32_t arity = 0, upvalue_count = 0, stack_size = 0;
@@ -334,11 +323,7 @@ bool program_deserialize(Program* program, VM* vm, const char* path) {
 
         uint32_t code_len = 0;
         if (!read_u32(file, &code_len)) goto corrupted;
-        proto->code = (Instr*)malloc(sizeof(Instr) * (size_t)(code_len ? code_len : 1));
-        if (!proto->code) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        proto->code = (Instr*)mem_alloc(&program->mem, sizeof(Instr) * (size_t)(code_len ? code_len : 1));
         proto->code_len = (int)code_len;
         proto->code_cap = (int)code_len;
         for (uint32_t j = 0; j < code_len; j++) {
@@ -353,11 +338,7 @@ bool program_deserialize(Program* program, VM* vm, const char* path) {
 
         uint32_t const_count = 0;
         if (!read_u32(file, &const_count)) goto corrupted;
-        proto->constants = (Value*)malloc(sizeof(Value) * (size_t)(const_count ? const_count : 1));
-        if (!proto->constants) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        proto->constants = (Value*)mem_alloc(&program->mem, sizeof(Value) * (size_t)(const_count ? const_count : 1));
         proto->const_count = (int)const_count;
         proto->const_cap = (int)const_count;
         for (uint32_t j = 0; j < const_count; j++) {
@@ -388,18 +369,12 @@ bool program_deserialize(Program* program, VM* vm, const char* path) {
                 case CONST_TAG_STRING: {
                     uint32_t length = 0;
                     if (!read_u32(file, &length)) goto corrupted;
-                    char* raw = (char*)malloc(length + 1);
-                    if (!raw) {
-                        fprintf(stderr, "sps: out of memory\n");
-                        exit(1);
-                    }
+                    char* raw = (char*)mem_alloc(&program->mem, length + 1);
                     if (length && fread(raw, 1, length, file) != length) {
-                        free(raw);
                         goto corrupted;
                     }
                     raw[length] = '\0';
                     ObjString* str = string_new(vm, raw, length);
-                    free(raw);
                     proto->constants[j] = value_obj(&str->obj);
                     break;
                 }
@@ -410,11 +385,7 @@ bool program_deserialize(Program* program, VM* vm, const char* path) {
 
         uint32_t upvalues = 0;
         if (!read_u32(file, &upvalues)) goto corrupted;
-        proto->upvalues = (UpvalueDesc*)malloc(sizeof(UpvalueDesc) * (size_t)(upvalues ? upvalues : 1));
-        if (!proto->upvalues) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        proto->upvalues = (UpvalueDesc*)mem_alloc(&program->mem, sizeof(UpvalueDesc) * (size_t)(upvalues ? upvalues : 1));
         for (uint32_t j = 0; j < upvalues; j++) {
             int32_t index = 0;
             uint8_t is_local = 0;
@@ -434,19 +405,14 @@ bool program_deserialize(Program* program, VM* vm, const char* path) {
     for (uint32_t i = 0; i < class_count; i++) {
         uint32_t name_len = 0;
         if (!read_u32(file, &name_len)) goto corrupted;
-        char* raw = (char*)malloc(name_len + 1);
-        if (!raw) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        char* raw = (char*)mem_alloc(&program->mem, name_len + 1);
         if (name_len && fread(raw, 1, name_len, file) != name_len) {
-            free(raw);
             goto corrupted;
         }
         raw[name_len] = '\0';
 
-        ClassProto* klass = (ClassProto*)arena_calloc(&program->arena, 1, sizeof(ClassProto));
-        klass->name = arena_strndup(&program->arena, raw, name_len);
+        ClassProto* klass = (ClassProto*)mem_calloc(&program->mem, 1, sizeof(ClassProto));
+        klass->name = mem_strndup(&program->mem, raw, name_len);
         free(raw);
 
         uint8_t is_struct = 0;
@@ -456,44 +422,32 @@ bool program_deserialize(Program* program, VM* vm, const char* path) {
         uint32_t field_count = 0;
         if (!read_u32(file, &field_count)) goto corrupted;
         klass->field_count = field_count;
-        klass->field_names = (char**)arena_calloc(&program->arena, sizeof(char*), field_count + 1);
+        klass->field_names = (char**)mem_calloc(&program->mem, sizeof(char*), field_count + 1);
         for (uint32_t j = 0; j < field_count; j++) {
             uint32_t len = 0;
             if (!read_u32(file, &len)) goto corrupted;
-            char* item = (char*)malloc(len + 1);
-            if (!item) {
-                fprintf(stderr, "sps: out of memory\n");
-                exit(1);
-            }
+            char* item = (char*)mem_alloc(&program->mem, len + 1);
             if (len && fread(item, 1, len, file) != len) {
-                free(item);
                 goto corrupted;
             }
             item[len] = '\0';
-            klass->field_names[j] = arena_strndup(&program->arena, item, len);
-            free(item);
+            klass->field_names[j] = mem_strndup(&program->mem, item, len);
         }
 
         uint32_t method_count = 0;
         if (!read_u32(file, &method_count)) goto corrupted;
         klass->method_count = method_count;
-        klass->method_names = (char**)arena_calloc(&program->arena, sizeof(char*), method_count + 1);
-        klass->method_protos = (int*)arena_calloc(&program->arena, sizeof(int), method_count + 1);
+        klass->method_names = (char**)mem_calloc(&program->mem, sizeof(char*), method_count + 1);
+        klass->method_protos = (int*)mem_calloc(&program->mem, sizeof(int), method_count + 1);
         for (uint32_t j = 0; j < method_count; j++) {
             uint32_t len = 0;
             if (!read_u32(file, &len)) goto corrupted;
-            char* item = (char*)malloc(len + 1);
-            if (!item) {
-                fprintf(stderr, "sps: out of memory\n");
-                exit(1);
-            }
+            char* item = (char*)mem_alloc(&program->mem, len + 1);
             if (len && fread(item, 1, len, file) != len) {
-                free(item);
                 goto corrupted;
             }
             item[len] = '\0';
-            klass->method_names[j] = arena_strndup(&program->arena, item, len);
-            free(item);
+            klass->method_names[j] = mem_strndup(&program->mem, item, len);
             int32_t proto_index = 0;
             if (!read_i32(file, &proto_index)) goto corrupted;
             klass->method_protos[j] = proto_index;
@@ -511,18 +465,12 @@ bool program_deserialize(Program* program, VM* vm, const char* path) {
     for (uint32_t i = 0; i < global_count; i++) {
         uint32_t length = 0;
         if (!read_u32(file, &length)) goto corrupted;
-        char* name = (char*)malloc(length + 1);
-        if (!name) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        char* name = (char*)mem_alloc(&program->mem, length + 1);
         if (length && fread(name, 1, length, file) != length) {
-            free(name);
             goto corrupted;
         }
         name[length] = '\0';
         program_add_global_name(program, name, (int)length);
-        free(name);
     }
 
     uint32_t entry = 0;

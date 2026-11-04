@@ -56,7 +56,7 @@ static void* xmalloc(size_t size) {
     void* ptr = malloc(size);
     if (!ptr) {
         fprintf(stderr, "sps: out of memory\n");
-        exit(1);
+        abort();
     }
     return ptr;
 }
@@ -74,22 +74,14 @@ int vm_register_native(VM* vm, const char* name, NativeFn fn, void* user) {
     }
     if (vm->native_count == vm->native_cap) {
         int capacity = vm->native_cap ? vm->native_cap * 2 : 32;
-        vm->natives = (NativeBinding*)realloc(vm->natives, sizeof(NativeBinding) * (size_t)capacity);
-        if (!vm->natives) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        vm->natives = (NativeBinding*)mem_realloc(&vm->mem, vm->natives, sizeof(NativeBinding) * (size_t)capacity);
         vm->native_cap = capacity;
     }
     NativeBinding* binding = &vm->natives[vm->native_count];
-    binding->name = strdup(name);
+    binding->name = mem_strdup(&vm->mem, name);
     binding->fn = fn;
     binding->user = user;
-    binding->entry = (NativeEntry*)malloc(sizeof(NativeEntry));
-    if (!binding->entry) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    binding->entry = (NativeEntry*)mem_alloc(&vm->mem, sizeof(NativeEntry));
     binding->entry->fn = fn;
     binding->entry->user = user;
     return vm->native_count++;
@@ -101,12 +93,8 @@ int vm_register_host_class(VM* vm, const char* name) {
     }
     if (vm->host_class_count == vm->host_class_cap) {
         int capacity = vm->host_class_cap ? vm->host_class_cap * 2 : 8;
-        vm->host_classes = (HostClass**)realloc(vm->host_classes,
-                                                 sizeof(HostClass*) * (size_t)capacity);
-        if (!vm->host_classes) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        vm->host_classes = (HostClass**)mem_realloc(&vm->mem, vm->host_classes,
+                                                   sizeof(HostClass*) * (size_t)capacity);
         vm->host_class_cap = capacity;
     }
     vm->host_classes[vm->host_class_count] = host_class_new(name);
@@ -181,14 +169,18 @@ VM* vm_new(Program* program) {
     memset(vm, 0, sizeof(VM));
 
     vm->program = program;
-    vm->stack = (Value*)xmalloc(sizeof(Value) * VM_STACK_MAX);
-    vm->frame_arena = (Value*)xmalloc(sizeof(Value) * VM_FRAME_ARENA_INIT); vm->arena_cap = VM_FRAME_ARENA_INIT;
-    vm->frames = (CallFrame*)xmalloc(sizeof(CallFrame) * VM_FRAME_INIT); vm->frame_cap = VM_FRAME_INIT;
-    vm->handlers = (ErrorHandler*)xmalloc(sizeof(ErrorHandler) * VM_HANDLER_INIT);
+    mem_system_init(&vm->mem, NULL, 0);
+
+    vm->stack = (Value*)mem_alloc(&vm->mem, sizeof(Value) * VM_STACK_MAX);
+    vm->frames = (CallFrame*)mem_alloc(&vm->mem, sizeof(CallFrame) * VM_FRAME_INIT);
+    vm->frame_cap = VM_FRAME_INIT;
+    vm->frame_arena = (Value*)mem_alloc(&vm->mem, sizeof(Value) * VM_FRAME_ARENA_INIT);
+    vm->arena_cap = VM_FRAME_ARENA_INIT;
+    vm->arena_top = 0;
+    vm->handlers = (ErrorHandler*)mem_alloc(&vm->mem, sizeof(ErrorHandler) * VM_HANDLER_INIT);
     vm->handler_cap = VM_HANDLER_INIT;
     vm->handler_count = 0;
 
-    vm->arena_top = 0;
     vm->global_count = 0;
     vm->globals = NULL;
 
@@ -240,6 +232,7 @@ void vm_free(VM* vm) {
         free(klass);
     }
     free(vm->host_classes);
+    mem_system_release_all(&vm->mem);
     sps_testtime_report();
     free(vm);
 }
@@ -299,7 +292,10 @@ void vm_runtime_error(VM* vm, int line, const char* fmt, ...) {
     }
     fflush(stderr);
     vm->exit_code = 1;
-    exit(1);
+    if (vm->error_jump != NULL) {
+        longjmp(*vm->error_jump, 2);
+    }
+    abort();
 }
 
 void vm_print_stats(VM* vm) {
@@ -354,11 +350,7 @@ static void ensure_frame_arena(VM* vm, size_t needed) {
     size_t new_cap = vm->arena_cap ? vm->arena_cap * 2 : VM_FRAME_ARENA_INIT;
     while (vm->arena_top + needed > new_cap) new_cap *= 2;
     uintptr_t old_addr = (uintptr_t)vm->frame_arena;
-    Value* new_arena = (Value*)realloc(vm->frame_arena, sizeof(Value) * new_cap);
-    if (!new_arena) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    Value* new_arena = (Value*)mem_realloc(&vm->mem, vm->frame_arena, sizeof(Value) * new_cap);
     vm->frame_arena = new_arena;
     vm->arena_cap = new_cap;
     for (int i = 0; i < vm->frame_count; i++) {
@@ -377,11 +369,7 @@ static void ensure_frame_arena(VM* vm, size_t needed) {
 static void ensure_frames(VM* vm) {
     if (vm->frame_count < vm->frame_cap) return;
     int new_cap = vm->frame_cap ? vm->frame_cap * 2 : VM_FRAME_INIT;
-    CallFrame* frames = (CallFrame*)realloc(vm->frames, sizeof(CallFrame) * (size_t)new_cap);
-    if (!frames) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    CallFrame* frames = (CallFrame*)mem_realloc(&vm->mem, vm->frames, sizeof(CallFrame) * (size_t)new_cap);
     vm->frames = frames;
     vm->frame_cap = new_cap;
 }
@@ -389,11 +377,7 @@ static void ensure_frames(VM* vm) {
 static void ensure_handlers(VM* vm) {
     if (vm->handler_count < vm->handler_cap) return;
     int new_cap = vm->handler_cap ? vm->handler_cap * 2 : VM_HANDLER_INIT;
-    ErrorHandler* handlers = (ErrorHandler*)realloc(vm->handlers, sizeof(ErrorHandler) * (size_t)new_cap);
-    if (!handlers) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    ErrorHandler* handlers = (ErrorHandler*)mem_realloc(&vm->mem, vm->handlers, sizeof(ErrorHandler) * (size_t)new_cap);
     vm->handlers = handlers;
     vm->handler_cap = new_cap;
 }

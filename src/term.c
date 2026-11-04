@@ -53,6 +53,12 @@ void term_color(FILE* stream, const char* code) {
     }
 }
 
+void term_color_rgb(FILE* stream, int r, int g, int b) {
+    if (term_is_tty(stream)) {
+        fprintf(stream, "\033[38;2;%d;%d;%dm", r, g, b);
+    }
+}
+
 void term_reset(FILE* stream) {
     if (term_is_tty(stream)) {
         fputs(TERM_RESET, stream);

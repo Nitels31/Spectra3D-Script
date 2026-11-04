@@ -55,22 +55,14 @@ static bool dict_key_equal(Value a, Value b) {
 }
 
 ObjDict* dict_new(VM* vm) {
-    ObjDict* dict = (ObjDict*)malloc(sizeof(ObjDict));
-    if (!dict) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    ObjDict* dict = (ObjDict*)mem_alloc(&vm->mem, sizeof(ObjDict));
     dict->obj.type = OBJ_DICT;
     dict->obj.next = vm->objects;
     vm->objects = &dict->obj;
     dict->count = 0;
     dict->deleted = 0;
     dict->capacity = 8;
-    dict->entries = (DictEntry*)calloc(dict->capacity, sizeof(DictEntry));
-    if (!dict->entries) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    dict->entries = (DictEntry*)mem_calloc(&vm->mem, dict->capacity, sizeof(DictEntry));
     mem_account(vm, sizeof(ObjDict) + sizeof(DictEntry) * dict->capacity);
     return dict;
 }
@@ -79,11 +71,7 @@ static void dict_rehash(VM* vm, ObjDict* dict, uint32_t capacity) {
     DictEntry* old_entries = dict->entries;
     uint32_t old_capacity = dict->capacity;
 
-    dict->entries = (DictEntry*)calloc(capacity, sizeof(DictEntry));
-    if (!dict->entries) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    dict->entries = (DictEntry*)mem_calloc(&vm->mem, capacity, sizeof(DictEntry));
     dict->capacity = capacity;
     dict->count = 0;
     dict->deleted = 0;

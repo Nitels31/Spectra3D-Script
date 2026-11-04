@@ -47,30 +47,20 @@ typedef struct {
     int       count;
 } Map;
 
-static void* xmalloc(size_t size) {
-    void* ptr = malloc(size);
-    if (!ptr) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+typedef struct Compiler Compiler;
+
+static void* xmalloc(MemSystem* mem, size_t size) {
+    void* ptr = mem_alloc(mem, size);
     return ptr;
 }
 
-static void* xrealloc(void* ptr, size_t size) {
-    void* result = realloc(ptr, size);
-    if (!result) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+static void* xrealloc(MemSystem* mem, void* ptr, size_t size) {
+    void* result = mem_realloc(mem, ptr, size);
     return result;
 }
 
-static void* xcalloc_helper(size_t size) {
-    void* ptr = calloc(1, size);
-    if (!ptr) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+static void* xcalloc_helper(MemSystem* mem, size_t size) {
+    void* ptr = mem_calloc(mem, 1, size);
     return ptr;
 }
 
@@ -86,7 +76,11 @@ static uint32_t map_hash(const char* key, int length) {
 static void map_init(Map* map) {
     map->capacity = 256;
     map->count = 0;
-    map->entries = (MapEntry*)xcalloc_helper(sizeof(MapEntry) * (size_t)map->capacity);
+    map->entries = (MapEntry*)calloc(map->capacity, sizeof(MapEntry));
+    if (!map->entries) {
+        fprintf(stderr, "sps: out of memory\n");
+        abort();
+    }
 }
 
 static void map_free(Map* map) {
@@ -117,7 +111,11 @@ static void map_insert(MapEntry* entries, int capacity, const char* key, int len
 
 static void map_grow(Map* map) {
     int capacity = map->capacity * 2;
-    MapEntry* entries = (MapEntry*)xcalloc_helper(sizeof(MapEntry) * (size_t)capacity);
+    MapEntry* entries = (MapEntry*)calloc(capacity, sizeof(MapEntry));
+    if (!entries) {
+        fprintf(stderr, "sps: out of memory\n");
+        abort();
+    }
     for (int i = 0; i < map->capacity; i++) {
         if (map->entries[i].state == 1) {
             map_insert(entries, capacity, map->entries[i].key, map->entries[i].key_len,
@@ -272,6 +270,16 @@ typedef struct {
     int   module;    // the index of the module
 } AliasInfo;
 
+// A lazy import that has not been loaded yet: the module is only compiled
+// and run when one of its symbols is actually used.
+typedef struct {
+    char*  name;     // the alias name, or the path when there is no alias
+    char*  path;     // the file path (or "math"/"testtime" for builtins)
+    int    module;   // the module index once loaded, -1 while pending
+    bool   has_alias; // true when "as alias" was used
+    bool   is_builtin; // true for the math/testtime builtin modules
+} LazyImport;
+
 // The information about a class during the compilation.
 typedef struct {
     char*   name;
@@ -301,7 +309,7 @@ typedef struct {
 } ModuleInfo;
 
 typedef struct Compiler {
-    Arena*        arena;
+    MemSystem*        mem;
     Program*      program;
     VM*           vm;
     FunctionState* fn;
@@ -311,6 +319,9 @@ typedef struct Compiler {
     int           module_count;
     int           module_cap;
     ModuleInfo*   current;  // the module that is being compiled
+    LazyImport*   lazy_imports;  // pending lazy imports
+    int           lazy_count;
+    int           lazy_cap;
     ClassInfo**   classes;  // the classes of the compilation
     int           class_count;
     int           class_cap;
@@ -322,7 +333,13 @@ typedef struct Compiler {
     SpsCompileErrorHandler on_error;
     void*         error_user;
     char          file_name[512];
+    int           opt_level;   // 0 = none, 1 = --o1, 2 = --o2, 3 = --o3
+    Node*         prev_node;   // the statement compiled right before the current one
 } Compiler;
+
+// Forward declaration: loads a pending lazy import when one of its symbols
+// is first used during compilation.
+static int load_lazy_import(Compiler* compiler, int li_index, int line);
 
 // Adds the native functions of the vm to the globals of a module, so every
 // module sees print(), len() and the functions of the host.
@@ -364,12 +381,21 @@ void peephole(FunctionProto* proto) {
     int count = proto->code_len;
     if (count < 2) return;
 
-    Instr* source = (Instr*)xmalloc(sizeof(Instr) * (size_t)count);
+    Instr* source = (Instr*)malloc(sizeof(Instr) * (size_t)count);
+    if (!source) {
+        fprintf(stderr, "sps: out of memory\n");
+        abort();
+    }
     memcpy(source, proto->code, sizeof(Instr) * (size_t)count);
 
     // 1) Collect all jump targets into a boolean array, so we never fuse
     //    through an instruction that is the target of a jump.
-    bool* is_target = (bool*)xcalloc_helper(sizeof(bool) * (size_t)count);
+    bool* is_target = (bool*)calloc(count, sizeof(bool));
+    if (!is_target) {
+        free(source);
+        fprintf(stderr, "sps: out of memory\n");
+        abort();
+    }
     for (int i = 0; i < count; i++) {
         if (is_jump(&source[i]) && source[i].c >= 0 && source[i].c < count) {
             is_target[source[i].c] = true;
@@ -377,7 +403,13 @@ void peephole(FunctionProto* proto) {
     }
 
     // 2) Combine instructions, never fusing through a jump target.
-    int* offset_map = (int*)xcalloc_helper(sizeof(int) * (size_t)(count + 1));
+    int* offset_map = (int*)calloc(count + 1, sizeof(int));
+    if (!offset_map) {
+        free(source);
+        free(is_target);
+        fprintf(stderr, "sps: out of memory\n");
+        abort();
+    }
     int new_count = 0;
     for (int i = 0; i < count; i++) {
         offset_map[i] = new_count;
@@ -452,16 +484,12 @@ static ClassInfo* class_find(Compiler* compiler, const char* name, int length) {
 static ClassInfo* class_add(Compiler* compiler, const char* name, int length) {
     if (compiler->class_count == compiler->class_cap) {
         int capacity = compiler->class_cap ? compiler->class_cap * 2 : 8;
-        compiler->classes = (ClassInfo**)xrealloc(compiler->classes,
-                                                  sizeof(ClassInfo*) * (size_t)capacity);
-        if (!compiler->classes) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        compiler->classes = (ClassInfo**)xrealloc(compiler->mem, compiler->classes,
+                                                   sizeof(ClassInfo*) * (size_t)capacity);
         compiler->class_cap = capacity;
     }
-    ClassInfo* info = (ClassInfo*)xcalloc_helper(sizeof(ClassInfo));
-    info->name = (char*)xmalloc((size_t)length + 1);
+    ClassInfo* info = (ClassInfo*)xcalloc_helper(compiler->mem,sizeof(ClassInfo));
+    info->name = (char*)xmalloc(compiler->mem,(size_t)length + 1);
     memcpy(info->name, name, (size_t)length);
     info->name[length] = '\0';
     compiler->classes[compiler->class_count++] = info;
@@ -479,15 +507,11 @@ static FuncInfo* func_registry_add(Compiler* compiler, Node* def) {
     ModuleInfo* module = compiler->current;
     if (module->function_count == module->function_cap) {
         int capacity = module->function_cap ? module->function_cap * 2 : 8;
-        module->function_list = (FuncInfo**)xrealloc(module->function_list,
+        module->function_list = (FuncInfo**)xrealloc(compiler->mem, module->function_list,
                                                       sizeof(FuncInfo*) * (size_t)capacity);
-        if (!module->function_list) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
         module->function_cap = capacity;
     }
-    FuncInfo* info = (FuncInfo*)xcalloc_helper(sizeof(FuncInfo));
+    FuncInfo* info = (FuncInfo*)xcalloc_helper(compiler->mem,sizeof(FuncInfo));
     info->node = def;
     module->function_list[module->function_count] = info;
     int index = module->function_count++;
@@ -817,7 +841,7 @@ static void emit_at(Compiler* compiler, OpCode op, int line) {
     FunctionProto* proto = compiler->fn->proto;
     if (proto->code_len == proto->code_cap) {
         int capacity = proto->code_cap ? proto->code_cap * 2 : 64;
-        proto->code = (Instr*)xrealloc(proto->code, sizeof(Instr) * (size_t)capacity);
+        proto->code = (Instr*)xrealloc(compiler->mem,proto->code, sizeof(Instr) * (size_t)capacity);
         proto->code_cap = capacity;
     }
     Instr* instr = &proto->code[proto->code_len++];
@@ -862,7 +886,7 @@ static int add_constant(Compiler* compiler, Value value) {
     }
     if (proto->const_count == proto->const_cap) {
         int capacity = proto->const_cap ? proto->const_cap * 2 : 16;
-        proto->constants = (Value*)xrealloc(proto->constants, sizeof(Value) * (size_t)capacity);
+        proto->constants = (Value*)xrealloc(compiler->mem,proto->constants, sizeof(Value) * (size_t)capacity);
         proto->const_cap = capacity;
     }
     proto->constants[proto->const_count] = value;
@@ -909,7 +933,7 @@ static int add_local(Compiler* compiler, const char* name, int length, int line)
         compile_error(compiler, line, "too many local variables in a function");
     }
     Local* local = &fn->locals[fn->local_count];
-    local->name = arena_strndup(compiler->arena, name, (size_t)length);
+    local->name = mem_strndup(compiler->mem, name, (size_t)length);
     local->name_len = length;
     local->depth = fn->scope_depth;
     local->captured = false;
@@ -942,7 +966,7 @@ static int add_upvalue_to(Compiler* compiler, FunctionState* fn, int index, bool
     Upvalue* upvalue = &fn->upvalues[fn->upvalue_count];
     upvalue->index = index;
     upvalue->is_local = is_local;
-    upvalue->name = arena_strndup(compiler->arena, name, (size_t)length);
+    upvalue->name = mem_strndup(compiler->mem, name, (size_t)length);
     upvalue->name_len = length;
     fn->upvalue_count++;
     fn->proto->upvalue_count = fn->upvalue_count;
@@ -984,12 +1008,8 @@ static void collect_global(Compiler* compiler, const char* name, int length) {
     }
     if (fn->free_global_count >= fn->free_global_cap) {
         int capacity = fn->free_global_cap ? fn->free_global_cap * 2 : 8;
-        fn->free_globals = (NameRef*)xrealloc(fn->free_globals,
+        fn->free_globals = (NameRef*)xrealloc(compiler->mem, fn->free_globals,
                                               sizeof(NameRef) * (size_t)capacity);
-        if (!fn->free_globals) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
         fn->free_global_cap = capacity;
     }
     fn->free_globals[fn->free_global_count].name = name;
@@ -1028,6 +1048,21 @@ static bool resolve_variable(Compiler* compiler, const char* name, int length, V
         return true;
     }
     int global = map_get(&compiler->current->globals, name, length);
+    if (global >= 0) {
+        ref->kind = VAR_GLOBAL;
+        ref->index = global;
+        collect_global(compiler, name, length);
+        return true;
+    }
+
+    // maybe the name comes from a lazy import without an alias:
+    // load all pending no-alias lazy imports and retry
+    for (int i = 0; i < compiler->lazy_count; i++) {
+        LazyImport* li = &compiler->lazy_imports[i];
+        if (li->has_alias || li->module >= 0) continue;
+        load_lazy_import(compiler, i, 0);
+    }
+    global = map_get(&compiler->current->globals, name, length);
     if (global >= 0) {
         ref->kind = VAR_GLOBAL;
         ref->index = global;
@@ -1096,6 +1131,7 @@ static bool resolve_module_member(Compiler* compiler, Node* target, int* global_
 static void inline_block_push(Compiler* compiler, Node* def);
 static void inline_block_pop(Compiler* compiler, Node* def);
 static bool try_inline_call(Compiler* compiler, Node* call);
+static void compile_store(Compiler* compiler, Node* target, int line);
 
 // binds a name and discards the assigned value (it stays on the stack)
 static void bind_name(Compiler* compiler, const char* name, int length, int line, bool is_let) {
@@ -1149,7 +1185,10 @@ static void compile_typed_decl(Compiler* compiler, Node* node) {
                 emit_c(compiler, OP_CAST, (int32_t)type, node->line);
             }
         } else {
-            emit_c(compiler, OP_CAST, (int32_t)type, node->line);
+            bool no_ex = node->right && node->right->type == ND_NO_EX;
+            if (!(type == VAL_FLOAT32 && no_ex)) {
+                emit_c(compiler, OP_CAST, (int32_t)type, node->line);
+            }
         }
     } else {
         switch (type) {
@@ -1227,8 +1266,8 @@ static void compile_field_defaults(Compiler* compiler, Node* class_node) {
 // Compiles a method of a class. When class_node is given the default values
 // of the fields are compiled at the beginning of the method.
 static int compile_method(Compiler* compiler, Node* node, Node* class_node) {
-    FunctionProto* proto = (FunctionProto*)arena_calloc(compiler->arena, 1, sizeof(FunctionProto));
-    proto->name = arena_strndup(compiler->arena, node->name, (size_t)node->name_len);
+    FunctionProto* proto = (FunctionProto*)mem_calloc(compiler->mem, 1, sizeof(FunctionProto));
+    proto->name = mem_strndup(compiler->mem, node->name, (size_t)node->name_len);
     proto->arity = node->child_count;
     int proto_index = program_add_proto(compiler->program, proto);
 
@@ -1250,7 +1289,7 @@ static int compile_method(Compiler* compiler, Node* node, Node* class_node) {
     peephole(proto);
     pop_method_scope(compiler);
 
-    proto->upvalues = (UpvalueDesc*)xmalloc(sizeof(UpvalueDesc) * (size_t)(proto->upvalue_count + 1));
+    proto->upvalues = (UpvalueDesc*)xmalloc(compiler->mem,sizeof(UpvalueDesc) * (size_t)(proto->upvalue_count + 1));
     return proto_index;
 }
 
@@ -1274,19 +1313,19 @@ static void compile_class(Compiler* compiler, Node* node) {
     int own_fields = node->child_count;
     field_count = parent_fields + own_fields;
 
-    char** field_names = (char**)xcalloc_helper(sizeof(char*) * (size_t)(field_count + 1));
+    char** field_names = (char**)xcalloc_helper(compiler->mem,sizeof(char*) * (size_t)(field_count + 1));
     for (int i = 0; i < parent_fields; i++) {
         field_names[i] = parent->field_names[i];
     }
     for (int i = 0; i < own_fields; i++) {
         Node* field = node->children[i];
-        field_names[parent_fields + i] = arena_strndup(compiler->arena, field->name,
+        field_names[parent_fields + i] = mem_strndup(compiler->mem, field->name,
                                                       (size_t)field->name_len);
     }
 
     // --- the default values of the fields ---
     int default_count = (parent ? parent->default_count : 0) + own_fields;
-    Node** defaults = (Node**)xcalloc_helper(sizeof(Node*) * (size_t)(default_count + 1));
+    Node** defaults = (Node**)xcalloc_helper(compiler->mem,sizeof(Node*) * (size_t)(default_count + 1));
     int default_index = 0;
     if (parent) {
         for (int i = 0; i < parent->default_count; i++) {
@@ -1303,8 +1342,8 @@ static void compile_class(Compiler* compiler, Node* node) {
     int parent_methods = parent ? parent->method_count : 0;
 
     int method_count = parent_methods + own_methods;
-    char** method_names = (char**)xcalloc_helper(sizeof(char*) * (size_t)(method_count + 1));
-    int* method_protos = (int*)xcalloc_helper(sizeof(int) * (size_t)(method_count + 1));
+    char** method_names = (char**)xcalloc_helper(compiler->mem,sizeof(char*) * (size_t)(method_count + 1));
+    int* method_protos = (int*)xcalloc_helper(compiler->mem,sizeof(int) * (size_t)(method_count + 1));
     int method_index = 0;
 
     // the methods of the parent are inherited as they are
@@ -1338,12 +1377,12 @@ static void compile_class(Compiler* compiler, Node* node) {
             }
         }
         if (replaced >= 0) {
-            method_names[replaced] = arena_strndup(compiler->arena, method->name,
+            method_names[replaced] = mem_strndup(compiler->mem, method->name,
                                                    (size_t)method->name_len);
             method_protos[replaced] = compile_method(compiler, method, NULL);
             continue;
         }
-        method_names[method_index] = arena_strndup(compiler->arena, method->name,
+        method_names[method_index] = mem_strndup(compiler->mem, method->name,
                                                    (size_t)method->name_len);
         method_protos[method_index] = compile_method(compiler, method, NULL);
         method_index++;
@@ -1356,8 +1395,8 @@ static void compile_class(Compiler* compiler, Node* node) {
         if (defaults[i] && defaults[i]->right) has_defaults = true;
     }
     if (init_node || has_defaults) {
-        FunctionProto* proto = (FunctionProto*)arena_calloc(compiler->arena, 1, sizeof(FunctionProto));
-        proto->name = arena_strdup(compiler->arena, "<init>");
+        FunctionProto* proto = (FunctionProto*)mem_calloc(compiler->mem, 1, sizeof(FunctionProto));
+        proto->name = mem_strdup(compiler->mem, "<init>");
         proto->arity = init_node ? init_node->child_count : 0;
         int proto_index = program_add_proto(compiler->program, proto);
 
@@ -1383,27 +1422,27 @@ static void compile_class(Compiler* compiler, Node* node) {
         emit_at(compiler, OP_NIL, node->line);
         emit_at(compiler, OP_RETURN, node->line);
         pop_method_scope(compiler);
-        proto->upvalues = (UpvalueDesc*)xmalloc(sizeof(UpvalueDesc));
+        proto->upvalues = (UpvalueDesc*)xmalloc(compiler->mem,sizeof(UpvalueDesc));
         peephole(proto);
         init_proto = proto_index;
     }
 
     // --- the class itself ---
-    ClassProto* klass = (ClassProto*)arena_calloc(compiler->arena, 1, sizeof(ClassProto));
-    klass->name = arena_strndup(compiler->arena, node->name, (size_t)node->name_len);
+    ClassProto* klass = (ClassProto*)mem_calloc(compiler->mem, 1, sizeof(ClassProto));
+    klass->name = mem_strndup(compiler->mem, node->name, (size_t)node->name_len);
     klass->is_struct = node->is_mutable;
     klass->field_count = (uint32_t)field_count;
-    klass->field_names = (char**)arena_calloc(compiler->arena, sizeof(char*), (size_t)(field_count + 1));
+    klass->field_names = (char**)mem_calloc(compiler->mem, sizeof(char*), (size_t)(field_count + 1));
     for (int i = 0; i < field_count; i++) klass->field_names[i] = field_names[i];
     klass->method_count = (uint32_t)method_index;
-    klass->method_names = (char**)arena_calloc(compiler->arena, sizeof(char*), (size_t)(method_index + 1));
-    klass->method_protos = (int*)arena_calloc(compiler->arena, sizeof(int), (size_t)(method_index + 1));
+    klass->method_names = (char**)mem_calloc(compiler->mem, sizeof(char*), (size_t)(method_index + 1));
+    klass->method_protos = (int*)mem_calloc(compiler->mem, sizeof(int), (size_t)(method_index + 1));
     for (int i = 0; i < method_index; i++) {
         klass->method_names[i] = method_names[i];
         klass->method_protos[i] = method_protos[i];
     }
     klass->init_proto = init_proto;
-    klass->parent = parent ? arena_strdup(compiler->arena, parent->name) : NULL;
+    klass->parent = parent ? mem_strdup(compiler->mem, parent->name) : NULL;
 
     int class_index = program_add_class(compiler->program, klass);
     emit_c(compiler, OP_CLASS, class_index, node->line);
@@ -1493,8 +1532,8 @@ static void compile_def(Compiler* compiler, Node* node) {
                               : add_local(compiler, node->name, node->name_len, node->line);
     }
 
-    FunctionProto* proto = (FunctionProto*)arena_calloc(compiler->arena, 1, sizeof(FunctionProto));
-    proto->name = arena_strndup(compiler->arena, node->name, (size_t)node->name_len);
+    FunctionProto* proto = (FunctionProto*)mem_calloc(compiler->mem, 1, sizeof(FunctionProto));
+    proto->name = mem_strndup(compiler->mem, node->name, (size_t)node->name_len);
     proto->arity = node->child_count;
     int proto_index = program_add_proto(compiler->program, proto);
 
@@ -1550,7 +1589,7 @@ static void compile_def(Compiler* compiler, Node* node) {
     }
     pop_scope(compiler, node->line);
 
-    proto->upvalues = (UpvalueDesc*)xmalloc(sizeof(UpvalueDesc) * (size_t)(fn->upvalue_count + 1));
+    proto->upvalues = (UpvalueDesc*)xmalloc(compiler->mem,sizeof(UpvalueDesc) * (size_t)(fn->upvalue_count + 1));
     for (int i = 0; i < fn->upvalue_count; i++) {
         proto->upvalues[i].index = fn->upvalues[i].index;
         proto->upvalues[i].is_local = fn->upvalues[i].is_local;
@@ -1588,7 +1627,202 @@ static void compile_if(Compiler* compiler, Node* node) {
     patch_jump(compiler, end_jump, compiler->fn->proto->code_len);
 }
 
+#define MAX_UNROLL_COUNT   16
+
+// True when the node is "i += step" or "i = i + step" for the loop variable.
+static bool is_loop_increment(Node* node, const char* var_name, int var_name_len, int* step_out) {
+    if (node->type == ND_AUG_ASSIGN) {
+        if (node->left->type == ND_IDENT &&
+            node->left->name_len == var_name_len &&
+            memcmp(node->left->name, var_name, var_name_len) == 0 &&
+            node->right->type == ND_NUMBER) {
+            *step_out = node->right->int_val;
+            return true;
+        }
+        return false;
+    }
+    if (node->type == ND_ASSIGN) {
+        if (node->left->type == ND_IDENT &&
+            node->left->name_len == var_name_len &&
+            memcmp(node->left->name, var_name, var_name_len) == 0 &&
+            node->right->type == ND_BINARY &&
+            node->right->op == TK_PLUS &&
+            node->right->left->type == ND_IDENT &&
+            node->right->left->name_len == var_name_len &&
+            memcmp(node->right->left->name, var_name, var_name_len) == 0 &&
+            node->right->right->type == ND_NUMBER) {
+            *step_out = node->right->right->int_val;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Returns the init value when prev_node is "var i = init;", otherwise -1.
+static int find_loop_init(Compiler* compiler, const char* var_name, int var_name_len) {
+    if (!compiler->prev_node || compiler->prev_node->type != ND_VAR_DECL) return -1;
+    Node* decl = compiler->prev_node;
+    if (decl->name_len != var_name_len || memcmp(decl->name, var_name, var_name_len) != 0) return -1;
+    if (!decl->right || decl->right->type != ND_NUMBER) return -1;
+    return decl->right->int_val;
+}
+
+// True when the body contains break/continue: cannot unroll safely.
+static bool body_has_jump(Node* block) {
+    if (!block || block->type != ND_BLOCK) return false;
+    for (int i = 0; i < block->child_count; i++) {
+        Node* c = block->children[i];
+        if (c->type == ND_BREAK || c->type == ND_CONTINUE) return true;
+        if (c->type == ND_BLOCK && body_has_jump(c)) return true;
+        if (c->type == ND_IF && (body_has_jump(c->then_branch) ||
+                                 (c->else_branch && body_has_jump(c->else_branch)))) return true;
+        if (c->type == ND_WHILE && body_has_jump(c->then_branch)) return true;
+        if (c->type == ND_FOR && body_has_jump(c->then_branch)) return true;
+    }
+    return false;
+}
+
+// Replace a counted while loop with direct accumulator updates:
+//   var i = init; while i < bound { acc1 += k1; ...; i += step; }
+// becomes:
+//   acc1 += k1 * trip_count; ...
+// Returns true when the loop was replaced.
+static bool try_strength_reduce_while(Compiler* compiler, Node* node) {
+    if (compiler->opt_level < 2) return false;
+
+    Node* cond = node->left;
+    if (!cond || cond->type != ND_BINARY) return false;
+    if (cond->op != TK_LT && cond->op != TK_LE && cond->op != TK_GT && cond->op != TK_GE) return false;
+    if (cond->left->type != ND_IDENT || cond->right->type != ND_NUMBER) return false;
+
+    const char* loop_var = cond->left->name;
+    int loop_var_len = cond->left->name_len;
+    int bound = cond->right->int_val;
+
+    int init = find_loop_init(compiler, loop_var, loop_var_len);
+    if (init < 0) return false;
+
+    Node* body = node->then_branch;
+    if (!body || body->type != ND_BLOCK) return false;
+    if (body->child_count < 2) return false;
+    if (body_has_jump(body)) return false;
+
+    Node* last = body->children[body->child_count - 1];
+    int step = 0;
+    if (!is_loop_increment(last, loop_var, loop_var_len, &step)) return false;
+    if (step == 0) return false;
+
+    int trip_count;
+    bool forward = (cond->op == TK_LT || cond->op == TK_LE);
+    if (forward) {
+        if (step <= 0) return false;
+        trip_count = (cond->op == TK_LT) ?
+            (bound - init + step - 1) / step : (bound - init) / step + 1;
+    } else {
+        if (step >= 0) return false;
+        int s = -step;
+        trip_count = (cond->op == TK_GT) ?
+            (init - bound + s - 1) / s : (init - bound) / s + 1;
+    }
+    if (trip_count <= 0) return false;
+
+    if (compiler->opt_level == 2 && trip_count > MAX_UNROLL_COUNT) return false;
+
+    // Check that loop_var is not read anywhere in the body except the increment
+    for (int i = 0; i < body->child_count - 1; i++) {
+        Node* stmt = body->children[i];
+        if (stmt->type != ND_AUG_ASSIGN) return false;
+        if (stmt->left->type != ND_IDENT) return false;
+        if (stmt->left->name_len == loop_var_len &&
+            memcmp(stmt->left->name, loop_var, loop_var_len) == 0) return false;
+        if (stmt->right->type != ND_NUMBER) return false;
+    }
+
+    // Emit direct accumulator updates
+    for (int i = 0; i < body->child_count - 1; i++) {
+        Node* stmt = body->children[i];
+        VarRef ref;
+        if (!resolve_variable(compiler, stmt->left->name, stmt->left->name_len, &ref)) return false;
+        int64_t k = (int64_t)stmt->right->int_val;
+        int64_t total = k * (int64_t)trip_count;
+
+        switch (ref.kind) {
+            case VAR_LOCAL:  emit_c(compiler, OP_GET_LOCAL,  ref.index, stmt->line); break;
+            case VAR_UPVAL:  emit_c(compiler, OP_GET_UPVAL,  ref.index, stmt->line); break;
+            case VAR_GLOBAL: emit_c(compiler, OP_GET_GLOBAL, ref.index, stmt->line); break;
+        }
+        emit_constant(compiler, value_int((int64_t)total), stmt->line);
+        emit_at(compiler, OP_ADD, stmt->line);
+        switch (ref.kind) {
+            case VAR_LOCAL:  emit_c(compiler, OP_SET_LOCAL,  ref.index, stmt->line); break;
+            case VAR_UPVAL:  emit_c(compiler, OP_SET_UPVAL,  ref.index, stmt->line); break;
+            case VAR_GLOBAL: emit_c(compiler, OP_SET_GLOBAL, ref.index, stmt->line); break;
+        }
+        emit_at(compiler, OP_POP, stmt->line);
+    }
+    return true;
+}
+
+// Full unroll: copy the loop body trip_count times inline.
+// Only for small trip counts.
+static void unroll_while_body(Compiler* compiler, Node* node, int trip_count) {
+    Node* body = node->then_branch;
+    int saved_depth = compiler->fn->scope_depth;
+
+    for (int it = 0; it < trip_count; it++) {
+        for (int i = 0; i < body->child_count; i++) {
+            compile_statement(compiler, body->children[i]);
+        }
+    }
+    (void)saved_depth;
+}
+
+// Try to unroll a while loop: strength reduction or full unroll.
+// Returns true when the loop was handled (no regular bytecode emitted).
+static bool try_unroll_while(Compiler* compiler, Node* node) {
+    if (try_strength_reduce_while(compiler, node)) return true;
+
+    if (compiler->opt_level < 2) return false;
+
+    Node* cond = node->left;
+    if (!cond || cond->type != ND_BINARY) return false;
+    if (cond->op != TK_LT && cond->op != TK_LE && cond->op != TK_GT && cond->op != TK_GE) return false;
+    if (cond->left->type != ND_IDENT || cond->right->type != ND_NUMBER) return false;
+
+    int init = find_loop_init(compiler, cond->left->name, cond->left->name_len);
+    if (init < 0) return false;
+
+    Node* body = node->then_branch;
+    if (!body || body->type != ND_BLOCK) return false;
+    if (body_has_jump(body)) return false;
+
+    Node* last = body->children[body->child_count - 1];
+    int step = 0;
+    if (!is_loop_increment(last, cond->left->name, cond->left->name_len, &step)) return false;
+    if (step == 0) return false;
+
+    int bound = cond->right->int_val;
+    bool forward = (cond->op == TK_LT || cond->op == TK_LE);
+    int trip_count;
+    if (forward) {
+        if (step <= 0) return false;
+        trip_count = (cond->op == TK_LT) ?
+            (bound - init + step - 1) / step : (bound - init) / step + 1;
+    } else {
+        if (step >= 0) return false;
+        int s = -step;
+        trip_count = (cond->op == TK_GT) ?
+            (init - bound + s - 1) / s : (init - bound) / s + 1;
+    }
+    if (trip_count <= 0 || trip_count > MAX_UNROLL_COUNT) return false;
+
+    unroll_while_body(compiler, node, trip_count);
+    return true;
+}
+
 static void compile_while(Compiler* compiler, Node* node) {
+    if (try_unroll_while(compiler, node)) return;
+
     int loop_start = compiler->fn->proto->code_len;
     compile_expression(compiler, node->left);
     int exit_jump = emit_jump(compiler, OP_JMP_IF_FALSE, node->line);
@@ -1601,6 +1835,22 @@ static void compile_while(Compiler* compiler, Node* node) {
 }
 
 static void compile_for(Compiler* compiler, Node* node) {
+    if (compiler->opt_level >= 2 &&
+        node->right && node->right->type == ND_LIST &&
+        node->right->child_count <= MAX_UNROLL_COUNT &&
+        !body_has_jump(node->then_branch)) {
+        // full unroll: for item in [a, b, c] { body } -> item=a; body; item=b; body; ...
+        Node* var = node->left;
+        int var_slot = add_local(compiler, var->name, var->name_len, node->line);
+        for (int i = 0; i < node->right->child_count; i++) {
+            compile_expression(compiler, node->right->children[i]);
+            emit_c(compiler, OP_SET_LOCAL, var_slot, node->line);
+            emit_at(compiler, OP_POP, node->line);
+            compile_block(compiler, node->then_branch);
+        }
+        return;
+    }
+
     push_scope(compiler);
 
     compile_expression(compiler, node->right); // the iterable
@@ -1700,20 +1950,20 @@ static void compile_return(Compiler* compiler, Node* node) {
     int jump = emit_jump(compiler, OP_JMP, node->line);
     if (ctx->return_count >= ctx->return_cap) {
         ctx->return_cap = ctx->return_cap ? ctx->return_cap * 2 : 8;
-        ctx->returns = (int*)xrealloc(ctx->returns, sizeof(int) * (size_t)ctx->return_cap);
-        if (!ctx->returns) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        ctx->return_cap = ctx->return_cap ? ctx->return_cap * 2 : 8;
+        ctx->returns = (int*)xrealloc(compiler->mem, ctx->returns, sizeof(int) * (size_t)ctx->return_cap);
     }
     ctx->returns[ctx->return_count++] = jump;
 }
 
 static void compile_block(Compiler* compiler, Node* block) {
     push_scope(compiler);
+    Node* saved_prev = compiler->prev_node;
     for (int i = 0; i < block->child_count; i++) {
+        compiler->prev_node = (i > 0) ? block->children[i - 1] : saved_prev;
         compile_statement(compiler, block->children[i]);
     }
+    compiler->prev_node = saved_prev;
     pop_scope(compiler, block->line);
 }
 
@@ -2290,7 +2540,7 @@ static bool file_exists(const char* path) {
 // first, then the packages of the project.
 static char* resolve_import_path(Compiler* compiler, const char* path) {
     if (path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':')) {
-        return arena_strdup(compiler->arena, path);
+        return mem_strdup(compiler->mem, path);
     }
 
     const char* current = compiler->current->path;
@@ -2299,11 +2549,11 @@ static char* resolve_import_path(Compiler* compiler, const char* path) {
     const char* dir_end;
     if (slash && (!backslash || slash > backslash)) dir_end = slash + 1;
     else if (backslash) dir_end = backslash + 1;
-    else return arena_strdup(compiler->arena, path);
+    else return mem_strdup(compiler->mem, path);
 
     size_t dir_len = (size_t)(dir_end - current);
     size_t len = strlen(path);
-    char* result = (char*)arena_alloc(compiler->arena, dir_len + len + 1);
+    char* result = (char*)mem_alloc(compiler->mem, dir_len + len + 1);
     memcpy(result, current, dir_len);
     memcpy(result + dir_len, path, len + 1);
 
@@ -2312,7 +2562,7 @@ static char* resolve_import_path(Compiler* compiler, const char* path) {
     // the packages of the project
     for (int i = 0; i < g_search_path_count; i++) {
         size_t base_len = strlen(g_search_paths[i]);
-        char* candidate = (char*)arena_alloc(compiler->arena, base_len + len + 2);
+        char* candidate = (char*)mem_alloc(compiler->mem, base_len + len + 2);
         memcpy(candidate, g_search_paths[i], base_len);
         candidate[base_len] = '/';
         memcpy(candidate + base_len + 1, path, len + 1);
@@ -2348,7 +2598,7 @@ static void compile_module_body_into(Compiler* compiler, Node* ast, FunctionProt
     }
 
     FunctionState* saved_fn = compiler->fn;
-    FunctionState* fn = &compiler->fn_stack[compiler->fn_depth++];
+    FunctionState* fn = &compiler->fn_stack[++compiler->fn_depth];
     memset(fn, 0, sizeof(*fn));
     fn->proto = entry;
     fn->enclosing = NULL;
@@ -2380,11 +2630,208 @@ static ModuleInfo* find_alias(Compiler* compiler, const char* name, int length) 
     return NULL;
 }
 
+// Finds a pending lazy import by its alias name. Returns its index, or -1.
+static int find_lazy_import(Compiler* compiler, const char* name, int length) {
+    for (int i = 0; i < compiler->lazy_count; i++) {
+        if (!compiler->lazy_imports[i].has_alias) continue;
+        if ((int)strlen(compiler->lazy_imports[i].name) == length &&
+            memcmp(compiler->lazy_imports[i].name, name, (size_t)length) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Finds a pending lazy import without an alias by its path. Returns its index, or -1.
+static int find_lazy_import_by_path(Compiler* compiler, const char* path) {
+    for (int i = 0; i < compiler->lazy_count; i++) {
+        if (compiler->lazy_imports[i].has_alias) continue;
+        if (strcmp(compiler->lazy_imports[i].path, path) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Registers a lazy import that will be loaded only when one of its symbols
+// is actually used. The module is not compiled or run yet.
+static void add_lazy_import(Compiler* compiler, const char* path, const char* alias, int alias_len, bool is_builtin) {
+    // do not register the same lazy import twice
+    if (alias && alias_len > 0) {
+        if (find_lazy_import(compiler, alias, alias_len) >= 0) return;
+    } else {
+        if (find_lazy_import_by_path(compiler, path) >= 0) return;
+    }
+
+    if (compiler->lazy_count == compiler->lazy_cap) {
+        int capacity = compiler->lazy_cap ? compiler->lazy_cap * 2 : 8;
+        compiler->lazy_imports = (LazyImport*)xrealloc(compiler->mem,compiler->lazy_imports,
+            sizeof(LazyImport) * (size_t)capacity);
+        compiler->lazy_cap = capacity;
+    }
+    LazyImport* li = &compiler->lazy_imports[compiler->lazy_count++];
+    memset(li, 0, sizeof(*li));
+    li->path = mem_strdup(compiler->mem, path);
+    li->module = -1;
+    li->has_alias = (alias != NULL && alias_len > 0);
+    li->is_builtin = is_builtin;
+    if (li->has_alias) {
+        li->name = mem_strndup(compiler->mem, alias, (size_t)alias_len);
+    } else {
+        li->name = mem_strndup(compiler->mem, path, strlen(path));
+    }
+}
+
+// Loads a pending lazy import: compiles the module, registers its alias, and
+// emits OP_IMPORT so its top-level code runs. Returns the module index.
+static int load_lazy_import(Compiler* compiler, int li_index, int line) {
+    LazyImport* li = &compiler->lazy_imports[li_index];
+    if (li->module >= 0) return li->module; // already loaded
+
+    if (li->is_builtin) {
+        if (strcmp(li->path, "math") == 0) {
+            ModuleInfo* module = NULL;
+            for (int i = 0; i < compiler->module_count; i++) {
+                if (strcmp(compiler->modules[i].path, "math") == 0) {
+                    module = &compiler->modules[i];
+                    break;
+                }
+            }
+            if (!module) {
+                if (compiler->module_count >= compiler->module_cap) {
+                    int capacity = compiler->module_cap ? compiler->module_cap * 2 : 8;
+                    compiler->modules = (ModuleInfo*)xrealloc(compiler->mem,compiler->modules,
+                        sizeof(ModuleInfo) * (size_t)capacity);
+                    compiler->module_cap = capacity;
+                }
+                module = &compiler->modules[compiler->module_count++];
+                memset(module, 0, sizeof(*module));
+                module->path = mem_strdup(compiler->mem, "math");
+                map_init(&module->globals);
+                map_init(&module->functions);
+                seed_module_globals(compiler, module);
+            }
+            const char* alias = li->has_alias ? li->name : "math";
+            if (compiler->current->alias_count < (int)(sizeof(compiler->current->aliases) / sizeof(compiler->current->aliases[0]))) {
+                AliasInfo* alias_info = &compiler->current->aliases[compiler->current->alias_count++];
+                alias_info->alias = mem_strndup(compiler->mem, alias, (int)strlen(alias));
+                alias_info->module = (int)(module - compiler->modules);
+            }
+            li->module = (int)(module - compiler->modules);
+            return li->module;
+        }
+        if (strcmp(li->path, "testtime") == 0) {
+            const char* alias = li->has_alias ? li->name : "testtime";
+            if (compiler->current->alias_count < (int)(sizeof(compiler->current->aliases) / sizeof(compiler->current->aliases[0]))) {
+                AliasInfo* alias_info = &compiler->current->aliases[compiler->current->alias_count++];
+                alias_info->alias = mem_strndup(compiler->mem, alias, (int)strlen(alias));
+                alias_info->module = -1; // -1 marks the testtime builtin module
+            }
+            int native_idx = vm_find_native(compiler->vm, "testtime_init");
+            if (native_idx < 0) {
+                native_idx = vm_register_native(compiler->vm, "testtime_init", sps_testtime_init, NULL);
+            }
+            emit_c(compiler, OP_NATIVE, (int32_t)native_idx, line);
+            emit_a(compiler, OP_CALL, 0, line);
+            emit_at(compiler, OP_POP, line);
+            li->module = -2; // -2 marks testtime as loaded (no module index)
+            return -2;
+        }
+    }
+
+    char* path = resolve_import_path(compiler, li->path);
+
+    ModuleInfo* module = NULL;
+    for (int i = 0; i < compiler->module_count; i++) {
+        if (strcmp(compiler->modules[i].path, path) == 0) {
+            module = &compiler->modules[i];
+            break;
+        }
+    }
+
+    if (!module) {
+        char* source = read_source_file(path);
+        if (!source) {
+            compile_error(compiler, line, "cannot open '%s'", path);
+        }
+
+        Parser parser;
+        Node* ast = parser_parse(&parser, compiler->mem, source);
+        free(source);
+        if (!ast) {
+            compile_error(compiler, line, "cannot parse '%s'", path);
+        }
+
+        if (compiler->module_count >= compiler->module_cap) {
+            int capacity = compiler->module_cap ? compiler->module_cap * 2 : 8;
+            compiler->modules = (ModuleInfo*)xrealloc(compiler->mem,compiler->modules,
+                                                      sizeof(ModuleInfo) * (size_t)capacity);
+            compiler->module_cap = capacity;
+        }
+
+        module = &compiler->modules[compiler->module_count++];
+        memset(module, 0, sizeof(*module));
+        module->path = path;
+        module->alias = li->has_alias ? mem_strndup(compiler->mem, li->name, strlen(li->name)) : NULL;
+        map_init(&module->globals);
+        map_init(&module->functions);
+        seed_module_globals(compiler, module);
+
+        FunctionProto* entry = (FunctionProto*)mem_calloc(compiler->mem, 1, sizeof(FunctionProto));
+        entry->name = mem_strdup(compiler->mem, "<module>");
+        int entry_index = program_add_proto(compiler->program, entry);
+        module->entry_proto = entry_index;
+
+        ModuleInfo* previous = compiler->current;
+        compiler->current = module;
+        compile_module_body_into(compiler, ast, entry);
+        compiler->current = previous;
+    }
+
+    // register the alias
+    if (li->has_alias) {
+        ModuleInfo* current = compiler->current;
+        if (current->alias_count < (int)(sizeof(current->aliases) / sizeof(current->aliases[0]))) {
+            AliasInfo* alias = &current->aliases[current->alias_count++];
+            alias->alias = mem_strndup(compiler->mem, li->name, strlen(li->name));
+            alias->module = (int)(module - compiler->modules);
+        }
+    } else {
+        map_copy(&module->globals, &compiler->current->globals);
+    }
+
+    emit_c(compiler, OP_IMPORT, module->entry_proto, line);
+    li->module = (int)(module - compiler->modules);
+    return li->module;
+}
+
 // Resolves "module.symbol" - returns false when the receiver is not a module.
 static bool resolve_module_member(Compiler* compiler, Node* target, int* global_index) {
     if (!target->left || target->left->type != ND_IDENT) return false;
     ModuleInfo* module = find_alias(compiler, target->left->name, target->left->name_len);
-    if (!module) return false;
+    if (!module) {
+        // maybe it is a lazy import that has not been loaded yet
+        int li = find_lazy_import(compiler, target->left->name, target->left->name_len);
+        if (li < 0) {
+            // also match lazy imports without an alias (their name is the path)
+            for (int i = 0; i < compiler->lazy_count; i++) {
+                LazyImport* cand = &compiler->lazy_imports[i];
+                if (cand->has_alias) continue;
+                if ((int)strlen(cand->name) == target->left->name_len &&
+                    memcmp(cand->name, target->left->name, (size_t)target->left->name_len) == 0) {
+                    li = i;
+                    break;
+                }
+            }
+        }
+        if (li >= 0) {
+            int midx = load_lazy_import(compiler, li, target->line);
+            if (midx < 0) return false; // testtime has no module globals
+            module = &compiler->modules[midx];
+        } else {
+            return false;
+        }
+    }
 
     int index = map_get(&module->globals, target->name, target->name_len);
     if (index < 0) {
@@ -2396,6 +2843,13 @@ static bool resolve_module_member(Compiler* compiler, Node* target, int* global_
 }
 
 static void compile_import(Compiler* compiler, Node* node) {
+    // lazy import: the module is loaded only when one of its symbols is used
+    if (node->bool_val) {
+        bool is_builtin = (strcmp(node->str_val, "math") == 0 || strcmp(node->str_val, "testtime") == 0);
+        add_lazy_import(compiler, node->str_val, node->name, node->name_len, is_builtin);
+        return;
+    }
+
     // built-in math module: provides pi() and e()
     if (strcmp(node->str_val, "math") == 0) {
         ModuleInfo* module = NULL;
@@ -2408,13 +2862,13 @@ static void compile_import(Compiler* compiler, Node* node) {
         if (!module) {
             if (compiler->module_count >= compiler->module_cap) {
                 int capacity = compiler->module_cap ? compiler->module_cap * 2 : 8;
-                compiler->modules = (ModuleInfo*)xrealloc(compiler->modules,
+                compiler->modules = (ModuleInfo*)xrealloc(compiler->mem,compiler->modules,
                     sizeof(ModuleInfo) * (size_t)capacity);
                 compiler->module_cap = capacity;
             }
             module = &compiler->modules[compiler->module_count++];
             memset(module, 0, sizeof(*module));
-            module->path = arena_strdup(compiler->arena, "math");
+            module->path = mem_strdup(compiler->mem, "math");
             map_init(&module->globals);
             map_init(&module->functions);
             seed_module_globals(compiler, module);
@@ -2422,7 +2876,7 @@ static void compile_import(Compiler* compiler, Node* node) {
         const char* alias = node->name ? node->name : "math";
         if (compiler->current->alias_count < (int)(sizeof(compiler->current->aliases) / sizeof(compiler->current->aliases[0]))) {
             AliasInfo* alias_info = &compiler->current->aliases[compiler->current->alias_count++];
-            alias_info->alias = arena_strndup(compiler->arena, alias, (int)strlen(alias));
+            alias_info->alias = mem_strndup(compiler->mem, alias, (int)strlen(alias));
             alias_info->module = (int)(module - compiler->modules);
         }
         return;
@@ -2433,7 +2887,7 @@ static void compile_import(Compiler* compiler, Node* node) {
         const char* alias = node->name ? node->name : "testtime";
         if (compiler->current->alias_count < (int)(sizeof(compiler->current->aliases) / sizeof(compiler->current->aliases[0]))) {
             AliasInfo* alias_info = &compiler->current->aliases[compiler->current->alias_count++];
-            alias_info->alias = arena_strndup(compiler->arena, alias, (int)strlen(alias));
+            alias_info->alias = mem_strndup(compiler->mem, alias, (int)strlen(alias));
             alias_info->module = -1; // -1 marks the testtime builtin module
         }
         // emit a call to sps_testtime_init() at module scope
@@ -2464,7 +2918,7 @@ static void compile_import(Compiler* compiler, Node* node) {
         }
 
         Parser parser;
-        Node* ast = parser_parse(&parser, compiler->arena, source);
+        Node* ast = parser_parse(&parser, compiler->mem, source);
         free(source);
         if (!ast) {
             compile_error(compiler, node->line, "cannot parse '%s'", path);
@@ -2472,7 +2926,7 @@ static void compile_import(Compiler* compiler, Node* node) {
 
         if (compiler->module_count >= compiler->module_cap) {
             int capacity = compiler->module_cap ? compiler->module_cap * 2 : 8;
-            compiler->modules = (ModuleInfo*)xrealloc(compiler->modules,
+            compiler->modules = (ModuleInfo*)xrealloc(compiler->mem,compiler->modules,
                                                       sizeof(ModuleInfo) * (size_t)capacity);
             compiler->module_cap = capacity;
         }
@@ -2480,7 +2934,7 @@ static void compile_import(Compiler* compiler, Node* node) {
         module = &compiler->modules[compiler->module_count++];
         memset(module, 0, sizeof(*module));
         module->path = path;
-        module->alias = node->name ? arena_strndup(compiler->arena, node->name,
+        module->alias = node->name ? mem_strndup(compiler->mem, node->name,
                                                    (size_t)node->name_len) : NULL;
         map_init(&module->globals);
         map_init(&module->functions);
@@ -2488,8 +2942,8 @@ static void compile_import(Compiler* compiler, Node* node) {
 
         // allocate and register the entry prototype BEFORE compiling the body,
         // so that cyclic imports can reference it
-        FunctionProto* entry = (FunctionProto*)arena_calloc(compiler->arena, 1, sizeof(FunctionProto));
-        entry->name = arena_strdup(compiler->arena, "<module>");
+        FunctionProto* entry = (FunctionProto*)mem_calloc(compiler->mem, 1, sizeof(FunctionProto));
+        entry->name = mem_strdup(compiler->mem, "<module>");
         int entry_index = program_add_proto(compiler->program, entry);
         module->entry_proto = entry_index;
 
@@ -2504,7 +2958,7 @@ static void compile_import(Compiler* compiler, Node* node) {
         ModuleInfo* current = compiler->current;
         if (current->alias_count < (int)(sizeof(current->aliases) / sizeof(current->aliases[0]))) {
             AliasInfo* alias = &current->aliases[current->alias_count++];
-            alias->alias = arena_strndup(compiler->arena, node->name, (size_t)node->name_len);
+            alias->alias = mem_strndup(compiler->mem, node->name, (size_t)node->name_len);
             alias->module = (int)(module - compiler->modules);
         }
     } else {
@@ -2515,12 +2969,12 @@ static void compile_import(Compiler* compiler, Node* node) {
     emit_c(compiler, OP_IMPORT, module->entry_proto, node->line);
 }
 
-bool compiler_compile(Program* program, VM* vm, Node* ast, const char* file_name) {
-    return compiler_compile_ex(program, vm, ast, file_name, NULL, NULL);
+bool compiler_compile(Program* program, VM* vm, Node* ast, const char* file_name, int opt_level) {
+    return compiler_compile_ex(program, vm, ast, file_name, NULL, NULL, opt_level);
 }
 
 bool compiler_compile_diagnostic(Program* program, VM* vm, Node* ast, const char* file_name) {
-    return compiler_compile_ex(program, vm, ast, file_name, NULL, NULL);
+    return compiler_compile_ex(program, vm, ast, file_name, NULL, NULL, 0);
 }
 
 // Dumps bytecode of a function prototype for debugging / --dump.
@@ -2547,16 +3001,21 @@ void compiler_dump_bytecode(FunctionProto* proto) {
 }
 
 bool compiler_compile_ex(Program* program, VM* vm, Node* ast, const char* file_name,
-                         SpsCompileErrorHandler on_error, void* user) {
+                         SpsCompileErrorHandler on_error, void* user, int opt_level) {
     Compiler compiler;
     memset(&compiler, 0, sizeof(compiler));
-    compiler.arena = &program->arena;
+    compiler.mem = &program->mem;
     compiler.program = program;
     compiler.vm = vm;
     compiler.module_cap = 8;
-    compiler.modules = (ModuleInfo*)xcalloc_helper(sizeof(ModuleInfo) * 8);
+    compiler.modules = (ModuleInfo*)xcalloc_helper(compiler.mem,sizeof(ModuleInfo) * 8);
+    compiler.lazy_imports = NULL;
+    compiler.lazy_count = 0;
+    compiler.lazy_cap = 0;
     compiler.on_error = on_error;
     compiler.error_user = user;
+    compiler.opt_level = opt_level;
+    compiler.prev_node = NULL;
     snprintf(compiler.file_name, sizeof(compiler.file_name), "%s", file_name ? file_name : "<script>");
 
     if (setjmp(compiler.error_jump) != 0) {
@@ -2565,12 +3024,17 @@ bool compiler_compile_ex(Program* program, VM* vm, Node* ast, const char* file_n
             module_free_functions(&compiler.modules[i]);
         }
         free(compiler.modules);
+        for (int i = 0; i < compiler.lazy_count; i++) {
+            free(compiler.lazy_imports[i].name);
+            free(compiler.lazy_imports[i].path);
+        }
+        free(compiler.lazy_imports);
         return false;
     }
 
     ModuleInfo* main_module = &compiler.modules[compiler.module_count++];
     memset(main_module, 0, sizeof(*main_module));
-    main_module->path = arena_strdup(&program->arena, file_name ? file_name : "<main>");
+    main_module->path = mem_strdup(&program->mem, file_name ? file_name : "<main>");
     map_init(&main_module->globals);
     map_init(&main_module->functions);
     compiler.current = main_module;
@@ -2587,8 +3051,8 @@ bool compiler_compile_ex(Program* program, VM* vm, Node* ast, const char* file_n
     int main_index = map_get(&main_module->globals, "main", 4);
 
     // the body of the main module
-    FunctionProto* entry = (FunctionProto*)arena_calloc(&program->arena, 1, sizeof(FunctionProto));
-    entry->name = arena_strdup(&program->arena, "<module>");
+    FunctionProto* entry = (FunctionProto*)mem_calloc(&program->mem, 1, sizeof(FunctionProto));
+    entry->name = mem_strdup(&program->mem, "<module>");
     program->entry_proto = program_add_proto(program, entry);
 
     FunctionState* fn = &compiler.fn_stack[0];

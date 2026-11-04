@@ -52,14 +52,14 @@ static void consume(Parser* parser, TokenType type, const char* message) {
 }
 
 static Node* new_node(Parser* parser, NodeType type) {
-    Node* node = (Node*)arena_calloc(parser->arena, 1, sizeof(Node));
+    Node* node = (Node*)mem_calloc(parser->mem, 1, sizeof(Node));
     node->type = type;
     node->line = parser->previous.line;
     return node;
 }
 
 static void add_child(Parser* parser, Node* parent, Node* child) {
-    Node** grown = (Node**)arena_alloc(parser->arena, sizeof(Node*) * (size_t)(parent->child_count + 1));
+    Node** grown = (Node**)mem_alloc(parser->mem, sizeof(Node*) * (size_t)(parent->child_count + 1));
     if (parent->child_count > 0) {
         memcpy(grown, parent->children, sizeof(Node*) * (size_t)parent->child_count);
     }
@@ -69,7 +69,7 @@ static void add_child(Parser* parser, Node* parent, Node* child) {
 }
 
 static char* copy_name(Parser* parser, Token token) {
-    return arena_strndup(parser->arena, token.start, (size_t)token.length);
+    return mem_strndup(parser->mem, token.start, (size_t)token.length);
 }
 
 // The colon in front of a block is optional: "if x: { }" and "if x { }".
@@ -378,6 +378,48 @@ static Node* parse_statement(Parser* parser) {
         advance(parser);
         return parse_switch(parser);
     }
+    if (check(parser, TK_LAZY)) {
+        advance(parser);
+        if (!check(parser, TK_IMPORT)) {
+            parse_error_at(parser, parser->current.line, "expected 'import' after 'lazy'");
+        }
+        advance(parser);
+        if (check(parser, TK_STRING)) {
+            advance(parser);
+            Node* node = new_node(parser, ND_IMPORT);
+            node->str_val = copy_name(parser, parser->previous);
+            node->str_len = parser->previous.length;
+            node->bool_val = true;
+            if (match(parser, TK_AS)) {
+                if (!check(parser, TK_IDENT)) {
+                    parse_error_at(parser, parser->current.line, "expected a name after 'as'");
+                }
+                advance(parser);
+                node->name = copy_name(parser, parser->previous);
+                node->name_len = parser->previous.length;
+            }
+            expect_semicolon(parser);
+            return node;
+        }
+        if (check(parser, TK_IDENT)) {
+            advance(parser);
+            Node* node = new_node(parser, ND_IMPORT);
+            node->str_val = copy_name(parser, parser->previous);
+            node->str_len = parser->previous.length;
+            node->bool_val = true;
+            if (match(parser, TK_AS)) {
+                if (!check(parser, TK_IDENT)) {
+                    parse_error_at(parser, parser->current.line, "expected a name after 'as'");
+                }
+                advance(parser);
+                node->name = copy_name(parser, parser->previous);
+                node->name_len = parser->previous.length;
+            }
+            expect_semicolon(parser);
+            return node;
+        }
+        parse_error_at(parser, parser->current.line, "expected a file name after 'lazy import'");
+    }
     if (check(parser, TK_IMPORT)) {
         advance(parser);
         if (check(parser, TK_STRING)) {
@@ -673,7 +715,7 @@ static Node* parse_call_arg(Parser* parser) {
                     Token var_tok = parser->current;
                     advance(parser); // consume variable name
                     Node* arg = new_node(parser, ND_CALL_ARG);
-                    arg->name = arena_strndup(parser->arena, var_tok.start, (size_t)var_tok.length);
+                    arg->name = mem_strndup(parser->mem, var_tok.start, (size_t)var_tok.length);
                     arg->name_len = var_tok.length;
                     arg->line = var_tok.line;
                     return arg;
@@ -754,12 +796,12 @@ static Node* parse_postfix(Parser* parser) {
 
 // Parses an expression that comes from an f-string.
 static Node* parse_sub_expression(Parser* parser, const char* text, int length, int line) {
-    char* source = arena_strndup(parser->arena, text, (size_t)length);
+    char* source = mem_strndup(parser->mem, text, (size_t)length);
 
     Parser sub;
     memset(&sub, 0, sizeof(sub));
-    sub.arena = parser->arena;
-    lexer_init(&sub.lexer, source, parser->arena);
+    sub.mem = parser->mem;
+    lexer_init(&sub.lexer, source, parser->mem);
     sub.current = lexer_next(&sub.lexer);
     sub.had_error = false;
 
@@ -776,7 +818,7 @@ static Node* parse_sub_expression(Parser* parser, const char* text, int length, 
 
 // Converts the doubled braces of an f-string into single ones.
 static char* unescape_braces(Parser* parser, const char* text, int length) {
-    char* buffer = (char*)arena_alloc(parser->arena, (size_t)length + 1);
+    char* buffer = (char*)mem_alloc(parser->mem, (size_t)length + 1);
     size_t out = 0;
     for (int i = 0; i < length; i++) {
         if (text[i] == '{' && i + 1 < length && text[i + 1] == '{') {
@@ -822,7 +864,7 @@ static Node* parse_fstring(Parser* parser, Token* token) {
 
         // the literal part before the expression
         if (position > literal_start) {
-            char* raw = lexer_unescape(parser->arena, text + literal_start, position - literal_start);
+            char* raw = lexer_unescape(parser->mem, text + literal_start, position - literal_start);
             char* literal = unescape_braces(parser, raw, (int)strlen(raw));
             Node* part = new_node(parser, ND_STRING);
             part->str_val = literal;
@@ -855,7 +897,7 @@ static Node* parse_fstring(Parser* parser, Token* token) {
         Node* part = new_node(parser, ND_INTERP);
         part->left = expression;
         if (spec_start >= 0) {
-            part->str_val = arena_strndup(parser->arena, text + spec_start + 1,
+            part->str_val = mem_strndup(parser->mem, text + spec_start + 1,
                                           (size_t)(scan - spec_start - 1));
             part->str_len = scan - spec_start - 1;
         }
@@ -867,7 +909,7 @@ static Node* parse_fstring(Parser* parser, Token* token) {
 
     // the rest of the string
     if (length > literal_start) {
-        char* raw = lexer_unescape(parser->arena, text + literal_start, length - literal_start);
+        char* raw = lexer_unescape(parser->mem, text + literal_start, length - literal_start);
         char* literal = unescape_braces(parser, raw, (int)strlen(raw));
         Node* part = new_node(parser, ND_STRING);
         part->str_val = literal;
@@ -1014,11 +1056,11 @@ static Node* parse_expression(Parser* parser) {
 // entry point
 // ------------------------------------------------------------------
 
-Node* parser_parse(Parser* parser, Arena* arena, const char* source) {
-    parser->arena = arena;
+Node* parser_parse(Parser* parser, MemSystem* mem, const char* source) {
+    parser->mem = mem;
     if (parser->file[0] == '\0') snprintf(parser->file, sizeof(parser->file), "<script>");
     parser->had_error = false;
-    lexer_init(&parser->lexer, source, arena);
+    lexer_init(&parser->lexer, source, mem);
 
     parser->current = lexer_next(&parser->lexer);
 

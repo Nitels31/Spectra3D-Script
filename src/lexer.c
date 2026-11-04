@@ -23,6 +23,7 @@ static const Keyword KEYWORDS[] = {
     { "catch", TK_CATCH },
     { "import", TK_IMPORT },
     { "as", TK_AS },
+    { "lazy", TK_LAZY },
     { "if", TK_IF },         { "elif", TK_ELIF },     { "else", TK_ELSE },
     { "while", TK_WHILE },   { "for", TK_FOR },       { "in", TK_IN },
     { "break", TK_BREAK },   { "continue", TK_CONTINUE }, { "return", TK_RETURN },
@@ -40,12 +41,12 @@ static int is_ident_part(char c) {
     return isalnum((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80;
 }
 
-void lexer_init(Lexer* lexer, const char* source, Arena* arena) {
+void lexer_init(Lexer* lexer, const char* source, MemSystem* mem) {
     lexer->source = source;
     lexer->current = source;
     lexer->line = 1;
     lexer->line_start = 0;
-    lexer->arena = arena;
+    lexer->mem = mem;
 }
 
 // The column of the current position, counted from the start of the line.
@@ -75,7 +76,7 @@ static Token token_from(Lexer* lexer, TokenType type, const char* start) {
 
 static void lexer_error(Lexer* lexer, const char* message) {
     fprintf(stderr, "sps: syntax error on line %d: %s\n", lexer->line, message);
-    exit(1);
+    abort();
 }
 
 static void skip_whitespace(Lexer* lexer) {
@@ -189,13 +190,9 @@ static Token scan_number(Lexer* lexer) {
 
 // Processes the escape sequences of a string literal.
 static int hex_digit(char c);
-char* lexer_unescape(Arena* arena, const char* text, int length) {
+char* lexer_unescape(MemSystem* mem, const char* text, int length) {
     size_t capacity = (size_t)length + 1;
-    char* buffer = (char*)malloc(capacity);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(mem, capacity);
     size_t out = 0;
     for (int i = 0; i < length; i++) {
         char c = text[i];
@@ -238,7 +235,7 @@ char* lexer_unescape(Arena* arena, const char* text, int length) {
         buffer[out++] = c;
     }
     buffer[out] = '\0';
-    char* result = arena_strndup(arena, buffer, out);
+    char* result = mem_strndup(mem, buffer, out);
     free(buffer);
     return result;
 }
@@ -255,16 +252,12 @@ static Token scan_string(Lexer* lexer, char quote) {
 
     size_t capacity = 32;
     size_t length = 0;
-    char* buffer = (char*)malloc(capacity);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(lexer->mem, capacity);
 
     for (;;) {
         char c = *lexer->current;
         if (c == '\0' || c == '\n') {
-            free(buffer);
+            mem_free(lexer->mem, buffer);
             lexer_error(lexer, "unterminated string literal");
         }
         if (c == quote) {
@@ -304,12 +297,7 @@ static Token scan_string(Lexer* lexer, char quote) {
             }
             if (length + 1 >= capacity) {
                 capacity *= 2;
-                char* grown = (char*)realloc(buffer, capacity);
-                if (!grown) {
-                    free(buffer);
-                    fprintf(stderr, "sps: out of memory\n");
-                    exit(1);
-                }
+                char* grown = (char*)mem_realloc(lexer->mem, buffer, capacity);
                 buffer = grown;
             }
             buffer[length++] = out;
@@ -317,19 +305,14 @@ static Token scan_string(Lexer* lexer, char quote) {
         }
         if (length + 1 >= capacity) {
             capacity *= 2;
-            char* grown = (char*)realloc(buffer, capacity);
-            if (!grown) {
-                free(buffer);
-                fprintf(stderr, "sps: out of memory\n");
-                exit(1);
-            }
+            char* grown = (char*)mem_realloc(lexer->mem, buffer, capacity);
             buffer = grown;
         }
         buffer[length++] = c;
         lexer->current++;
     }
 
-    char* stored = arena_strndup(lexer->arena, buffer, length);
+    char* stored = mem_strndup(lexer->mem, buffer, length);
     free(buffer);
 
     Token token = make_token(lexer, TK_STRING);
@@ -344,15 +327,11 @@ static Token scan_multiline_string(Lexer* lexer) {
 
     size_t capacity = 64;
     size_t length = 0;
-    char* buffer = (char*)malloc(capacity);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(lexer->mem, capacity);
 
     for (;;) {
         if (lexer->current[0] == '\0') {
-            free(buffer);
+            mem_free(lexer->mem, buffer);
             lexer_error(lexer, "unterminated multi line string");
         }
         if (lexer->current[0] == '"' && lexer->current[1] == '"' && lexer->current[2] == '"') {
@@ -369,19 +348,14 @@ static Token scan_multiline_string(Lexer* lexer) {
         }
         if (length + 1 >= capacity) {
             capacity *= 2;
-            char* grown = (char*)realloc(buffer, capacity);
-            if (!grown) {
-                free(buffer);
-                fprintf(stderr, "sps: out of memory\n");
-                exit(1);
-            }
+            char* grown = (char*)mem_realloc(lexer->mem, buffer, capacity);
             buffer = grown;
         }
         buffer[length++] = c;
     }
 
-    char* stored = arena_strndup(lexer->arena, buffer, length);
-    free(buffer);
+    char* stored = mem_strndup(lexer->mem, buffer, length);
+    mem_free(lexer->mem, buffer);
 
     Token token = make_token(lexer, TK_STRING);
     token.start = stored;
@@ -396,28 +370,19 @@ static Token scan_fstring(Lexer* lexer, char quote) {
 
     size_t capacity = 32;
     size_t length = 0;
-    char* buffer = (char*)malloc(capacity);
-    if (!buffer) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    char* buffer = (char*)mem_alloc(lexer->mem, capacity);
 
     int depth = 0;
     for (;;) {
         char c = *lexer->current;
         if (c == '\0' || c == '\n') {
-            free(buffer);
+            mem_free(lexer->mem, buffer);
             lexer_error(lexer, "unterminated f-string");
         }
         if (c == '\\') {
             if (length + 2 >= capacity) {
                 capacity *= 2;
-                char* grown = (char*)realloc(buffer, capacity);
-                if (!grown) {
-                    free(buffer);
-                    fprintf(stderr, "sps: out of memory\n");
-                    exit(1);
-                }
+                char* grown = (char*)mem_realloc(lexer->mem, buffer, capacity);
                 buffer = grown;
             }
             buffer[length++] = c;
@@ -435,20 +400,15 @@ static Token scan_fstring(Lexer* lexer, char quote) {
         if (c == '}') depth--;
         if (length + 1 >= capacity) {
             capacity *= 2;
-            char* grown = (char*)realloc(buffer, capacity);
-            if (!grown) {
-                free(buffer);
-                fprintf(stderr, "sps: out of memory\n");
-                exit(1);
-            }
+            char* grown = (char*)mem_realloc(lexer->mem, buffer, capacity);
             buffer = grown;
         }
         buffer[length++] = c;
         lexer->current++;
     }
 
-    char* stored = arena_strndup(lexer->arena, buffer, length);
-    free(buffer);
+    char* stored = mem_strndup(lexer->mem, buffer, length);
+    mem_free(lexer->mem, buffer);
 
     Token token = make_token(lexer, TK_STRING);
     token.start = stored;
@@ -551,6 +511,7 @@ const char* token_type_name(TokenType type) {
         case TK_CLASS:    return "'class'";
         case TK_STRUCT:   return "'struct'";
         case TK_EXTENDS:  return "'extends'";
+        case TK_LAZY:     return "'lazy'";
         case TK_SWITCH:   return "'switch'";
         case TK_CASE:     return "'case'";
         case TK_DEFAULT:  return "'default'";

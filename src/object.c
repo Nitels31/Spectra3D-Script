@@ -24,11 +24,7 @@ uint32_t string_hash(const char* chars, size_t len) {
 }
 
 ObjString* string_new(VM* vm, const char* chars, size_t len) {
-    ObjString* str = (ObjString*)malloc(sizeof(ObjString) + len + 1);
-    if (!str) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    ObjString* str = (ObjString*)mem_alloc(&vm->mem, sizeof(ObjString) + len + 1);
     str->obj.type = OBJ_STRING;
     str->obj.next = vm->objects;
     vm->objects = &str->obj;
@@ -46,11 +42,7 @@ ObjString* string_new_cstr(VM* vm, const char* cstr) {
 
 ObjString* string_concat(VM* vm, ObjString* a, ObjString* b) {
     size_t len = (size_t)a->len + (size_t)b->len;
-    ObjString* str = (ObjString*)malloc(sizeof(ObjString) + len + 1);
-    if (!str) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    ObjString* str = (ObjString*)mem_alloc(&vm->mem, sizeof(ObjString) + len + 1);
     str->obj.type = OBJ_STRING;
     str->obj.next = vm->objects;
     vm->objects = &str->obj;
@@ -68,11 +60,7 @@ ObjString* string_concat(VM* vm, ObjString* a, ObjString* b) {
 // ------------------------------------------------------------------
 
 ObjList* list_new(VM* vm) {
-    ObjList* list = (ObjList*)malloc(sizeof(ObjList));
-    if (!list) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    ObjList* list = (ObjList*)mem_alloc(&vm->mem, sizeof(ObjList));
     list->obj.type = OBJ_LIST;
     list->obj.next = vm->objects;
     vm->objects = &list->obj;
@@ -87,11 +75,7 @@ void list_push(VM* vm, ObjList* list, Value value) {
     if (list->count == list->capacity) {
         uint32_t old_capacity = list->capacity;
         uint32_t new_capacity = list->capacity ? list->capacity * 2 : 8;
-        Value* items = (Value*)realloc(list->items, (size_t)new_capacity * sizeof(Value));
-        if (!items) {
-            fprintf(stderr, "sps: out of memory\n");
-            exit(1);
-        }
+        Value* items = (Value*)mem_realloc(&vm->mem, list->items, (size_t)new_capacity * sizeof(Value));
         list->items = items;
         list->capacity = new_capacity;
         mem_bytes(vm, (size_t)(new_capacity - old_capacity) * sizeof(Value));
@@ -105,11 +89,7 @@ void list_push(VM* vm, ObjList* list, Value value) {
 
 ObjClosure* closure_new(VM* vm, FunctionProto* proto) {
     size_t size = sizeof(ObjClosure) + sizeof(ObjUpvalue*) * (size_t)proto->upvalue_count;
-    ObjClosure* closure = (ObjClosure*)malloc(size);
-    if (!closure) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    ObjClosure* closure = (ObjClosure*)mem_alloc(&vm->mem, size);
     closure->obj.type = OBJ_CLOSURE;
     closure->obj.next = vm->objects;
     vm->objects = &closure->obj;
@@ -182,7 +162,7 @@ HostClass* host_class_new(const char* name) {
     HostClass* klass = (HostClass*)calloc(1, sizeof(HostClass));
     if (!klass) {
         fprintf(stderr, "sps: out of memory\n");
-        exit(1);
+        abort();
     }
     klass->name = strdup(name ? name : "?");
     return klass;
@@ -201,7 +181,7 @@ int host_class_add_method(HostClass* klass, const char* name, NativeFn fn, void*
         klass->methods = (HostMethod*)realloc(klass->methods, sizeof(HostMethod) * (size_t)capacity);
         if (!klass->methods) {
             fprintf(stderr, "sps: out of memory\n");
-            exit(1);
+            abort();
         }
         klass->method_cap = capacity;
     }
@@ -235,7 +215,7 @@ int host_class_add_property(HostClass* klass, const char* name, NativeFn getter,
                                                    sizeof(HostProperty) * (size_t)capacity);
         if (!klass->properties) {
             fprintf(stderr, "sps: out of memory\n");
-            exit(1);
+            abort();
         }
         klass->property_cap = capacity;
     }
@@ -255,11 +235,7 @@ int host_class_find_property(HostClass* klass, const char* name) {
 }
 
 ObjUserdata* userdata_new(VM* vm, HostClass* klass, void* data) {
-    ObjUserdata* object = (ObjUserdata*)malloc(sizeof(ObjUserdata));
-    if (!object) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    ObjUserdata* object = (ObjUserdata*)mem_alloc(&vm->mem, sizeof(ObjUserdata));
     object->obj.type = OBJ_USERDATA;
     object->obj.next = vm->objects;
     vm->objects = &object->obj;
@@ -274,15 +250,11 @@ ObjUserdata* userdata_new(VM* vm, HostClass* klass, void* data) {
 // ------------------------------------------------------------------
 
 ObjClass* class_new(VM* vm, const char* name, bool is_struct) {
-    ObjClass* klass = (ObjClass*)malloc(sizeof(ObjClass));
-    if (!klass) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    ObjClass* klass = (ObjClass*)mem_alloc(&vm->mem, sizeof(ObjClass));
     klass->obj.type = OBJ_CLASS;
     klass->obj.next = vm->objects;
     vm->objects = &klass->obj;
-    klass->name = strdup(name ? name : "?");
+    klass->name = mem_strdup(&vm->mem, name ? name : "?");
     klass->is_struct = is_struct;
     klass->field_count = 0;
     klass->field_names = NULL;
@@ -295,17 +267,13 @@ ObjClass* class_new(VM* vm, const char* name, bool is_struct) {
 }
 
 ObjInstance* instance_new(VM* vm, ObjClass* klass) {
-    ObjInstance* instance = (ObjInstance*)malloc(sizeof(ObjInstance));
-    if (!instance) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    ObjInstance* instance = (ObjInstance*)mem_alloc(&vm->mem, sizeof(ObjInstance));
     instance->obj.type = OBJ_INSTANCE;
     instance->obj.next = vm->objects;
     vm->objects = &instance->obj;
     instance->klass = klass;
     instance->field_count = klass->field_count;
-    instance->fields = (Value*)malloc(sizeof(Value) * (instance->field_count + 1));
+    instance->fields = (Value*)mem_alloc(&vm->mem, sizeof(Value) * (instance->field_count + 1));
     for (uint32_t i = 0; i < instance->field_count; i++) {
         instance->fields[i] = value_nil();
     }
@@ -340,11 +308,7 @@ ObjInstance* instance_copy(VM* vm, ObjInstance* source) {
 // ------------------------------------------------------------------
 
 ObjIterator* iterator_new(VM* vm, Value target) {
-    ObjIterator* iter = (ObjIterator*)malloc(sizeof(ObjIterator));
-    if (!iter) {
-        fprintf(stderr, "sps: out of memory\n");
-        exit(1);
-    }
+    ObjIterator* iter = (ObjIterator*)mem_alloc(&vm->mem, sizeof(ObjIterator));
     iter->obj.type = OBJ_ITERATOR;
     iter->obj.next = vm->objects;
     vm->objects = &iter->obj;
@@ -522,7 +486,7 @@ static void write_float32(FILE* out, double value) {
     char buffer[64];
     float single = (float)value;
     for (int precision = 6; precision <= 9; precision++) {
-        snprintf(buffer, sizeof(buffer), "%.*g", precision, value);
+        snprintf(buffer, sizeof(buffer), "%.*g", precision, (double)single);
         if ((float)strtod(buffer, NULL) == single) break;
     }
     bool has_dot = false;
@@ -650,7 +614,8 @@ ObjString* string_from_value(VM* vm, Value value) {
         }
         case VAL_FLOAT32: {
             char tmp[64];
-            size_t tmp_len = (size_t)snprintf(tmp, sizeof(tmp), "%.9g", value.as.number);
+            float f32 = (float)value.as.number;
+            size_t tmp_len = (size_t)snprintf(tmp, sizeof(tmp), "%.9g", (double)f32);
             bool has_dot = false;
             for (size_t i = 0; i < tmp_len; i++) {
                 if (tmp[i] == '.' || tmp[i] == 'e' || tmp[i] == 'E') { has_dot = true; break; }
