@@ -73,6 +73,7 @@ struct VM {
     size_t       object_count;
     const char*  script_name;
     int          exit_code;
+    bool         no_e;          // --noE: print floats without scientific 'e' shortening
     jmp_buf*     error_jump;   // the buffer of the running invocation
     Instr*       error_ip;
     SpsVmErrorHandler error_handler;

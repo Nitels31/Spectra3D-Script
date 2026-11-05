@@ -104,14 +104,14 @@ ObjClosure* closure_new(VM* vm, FunctionProto* proto) {
 // memory
 // ------------------------------------------------------------------
 
-static void free_object(Obj* obj) {
+static void free_object(VM* vm, Obj* obj) {
     if (obj->type == OBJ_LIST) {
         ObjList* list = (ObjList*)obj;
-        free(list->items);
+        mem_free(&vm->mem, list->items);
         list->items = NULL;
     } else if (obj->type == OBJ_DICT) {
         ObjDict* dict = (ObjDict*)obj;
-        free(dict->entries);
+        mem_free(&vm->mem, dict->entries);
         dict->entries = NULL;
     } else if (obj->type == OBJ_CLASS) {
         ObjClass* klass = (ObjClass*)obj;
@@ -120,10 +120,10 @@ static void free_object(Obj* obj) {
         free(klass->field_names);
         free(klass->method_names);
         free(klass->methods);
-        free(klass->name);
+        mem_free(&vm->mem, klass->name);
     } else if (obj->type == OBJ_INSTANCE) {
         ObjInstance* instance = (ObjInstance*)obj;
-        free(instance->fields);
+        mem_free(&vm->mem, instance->fields);
         instance->fields = NULL;
     } else if (obj->type == OBJ_USERDATA) {
         ObjUserdata* object = (ObjUserdata*)obj;
@@ -131,7 +131,6 @@ static void free_object(Obj* obj) {
             object->klass->free_fn(object->data);
         }
     }
-    free(obj);
 }
 
 void mem_account(VM* vm, size_t bytes) {
@@ -147,7 +146,7 @@ void objects_free_all(VM* vm) {
     Obj* obj = vm->objects;
     while (obj) {
         Obj* next = obj->next;
-        free_object(obj);
+        free_object(vm, obj);
         obj = next;
     }
     vm->objects = NULL;
@@ -460,16 +459,32 @@ bool values_compare(Value a, Value b, int* result) {
 // ------------------------------------------------------------------
 
 // the shortest representation that reads back to the same value
-static void format_double(char* buffer, size_t size, double value) {
-    for (int precision = 15; precision <= 17; precision++) {
-        snprintf(buffer, size, "%.*g", precision, value);
-        if (strtod(buffer, NULL) == value) break;
+// when no_e is set the number is written in plain fixed-point notation
+// without scientific 'e' shortening
+static void format_double(char* buffer, size_t size, double value, bool no_e) {
+    if (no_e) {
+        snprintf(buffer, size, "%.17f", value);
+        // trim trailing zeros after the decimal point, keep at least one digit
+        char* dot = strchr(buffer, '.');
+        if (dot) {
+            char* p = buffer + strlen(buffer);
+            while (p > dot + 1 && *(p - 1) == '0') *--p = '\0';
+            if (p == dot + 1) {
+                *p = '0';
+                *(p + 1) = '\0';
+            }
+        }
+    } else {
+        for (int precision = 15; precision <= 17; precision++) {
+            snprintf(buffer, size, "%.*g", precision, value);
+            if (strtod(buffer, NULL) == value) break;
+        }
     }
 }
 
-static void write_double(FILE* out, double value) {
-    char buffer[64];
-    format_double(buffer, sizeof(buffer), value);
+static void write_double(VM* vm, FILE* out, double value) {
+    char buffer[512];
+    format_double(buffer, sizeof(buffer), value, vm->no_e);
     // if the result looks like an integer - add ".0" like Python does
     bool has_dot = false;
     for (const char* p = buffer; *p; p++) {
@@ -482,12 +497,16 @@ static void write_double(FILE* out, double value) {
     if (!has_dot) fputs(".0", out);
 }
 
-static void write_float32(FILE* out, double value) {
-    char buffer[64];
+static void write_float32(VM* vm, FILE* out, double value) {
+    char buffer[512];
     float single = (float)value;
-    for (int precision = 6; precision <= 9; precision++) {
-        snprintf(buffer, sizeof(buffer), "%.*g", precision, (double)single);
-        if ((float)strtod(buffer, NULL) == single) break;
+    if (vm->no_e) {
+        format_double(buffer, sizeof(buffer), (double)single, true);
+    } else {
+        for (int precision = 6; precision <= 9; precision++) {
+            snprintf(buffer, sizeof(buffer), "%.*g", precision, (double)single);
+            if ((float)strtod(buffer, NULL) == single) break;
+        }
     }
     bool has_dot = false;
     for (const char* p = buffer; *p; p++) {
@@ -500,7 +519,7 @@ static void write_float32(FILE* out, double value) {
     if (!has_dot) fputs(".0", out);
 }
 
-void value_write(FILE* out, Value value) {
+void value_write(VM* vm, FILE* out, Value value) {
     switch (value.type) {
         case VAL_NIL:
             fputs("nil", out);
@@ -512,10 +531,10 @@ void value_write(FILE* out, Value value) {
             fprintf(out, "%lld", (long long)value.as.integer);
             break;
         case VAL_FLOAT:
-            write_double(out, value.as.number);
+            write_double(vm, out, value.as.number);
             break;
         case VAL_FLOAT32:
-            write_float32(out, value.as.number);
+            write_float32(vm, out, value.as.number);
             break;
         case VAL_STRING: {
             ObjString* str = (ObjString*)value.as.obj;
@@ -527,7 +546,7 @@ void value_write(FILE* out, Value value) {
             fputc('[', out);
             for (uint32_t i = 0; i < list->count; i++) {
                 if (i) fputs(", ", out);
-                value_write(out, list->items[i]);
+                value_write(vm, out, list->items[i]);
             }
             fputc(']', out);
             break;
@@ -540,9 +559,9 @@ void value_write(FILE* out, Value value) {
                 if (dict->entries[i].state != 1) continue;
                 if (!first) fputs(", ", out);
                 first = false;
-                value_write(out, dict->entries[i].key);
+                value_write(vm, out, dict->entries[i].key);
                 fputs(": ", out);
-                value_write(out, dict->entries[i].value);
+                value_write(vm, out, dict->entries[i].value);
             }
             fputc('}', out);
             break;
@@ -563,7 +582,7 @@ void value_write(FILE* out, Value value) {
             for (uint32_t i = 0; i < instance->field_count; i++) {
                 if (i) fputs(", ", out);
                 fprintf(out, "%s: ", instance->klass->field_names[i]);
-                value_write(out, instance->fields[i]);
+                value_write(vm, out, instance->fields[i]);
             }
             fputc('}', out);
             break;
@@ -603,22 +622,22 @@ ObjString* string_from_value(VM* vm, Value value) {
             length = (size_t)snprintf(buffer, sizeof(buffer), "%lld", (long long)value.as.integer);
             break;
         case VAL_FLOAT: {
-            char tmp[64];
-            format_double(tmp, sizeof(tmp), value.as.number);
+            char tmp[512];
+            format_double(tmp, sizeof(tmp), value.as.number, vm->no_e);
             bool has_dot = false;
             for (size_t i = 0; i < strlen(tmp); i++) {
-                if (tmp[i] == '.' || tmp[i] == 'e' || tmp[i] == 'E') { has_dot = true; break; }
+                if (tmp[i] == '.' || tmp[i] == 'e' || tmp[i] == 'E' || tmp[i] == 'n' || tmp[i] == 'i') { has_dot = true; break; }
             }
             length = (size_t)snprintf(buffer, sizeof(buffer), "%s%s", tmp, has_dot ? "" : ".0");
             break;
         }
         case VAL_FLOAT32: {
-            char tmp[64];
+            char tmp[512];
             float f32 = (float)value.as.number;
-            size_t tmp_len = (size_t)snprintf(tmp, sizeof(tmp), "%.9g", (double)f32);
+            format_double(tmp, sizeof(tmp), (double)f32, vm->no_e);
             bool has_dot = false;
-            for (size_t i = 0; i < tmp_len; i++) {
-                if (tmp[i] == '.' || tmp[i] == 'e' || tmp[i] == 'E') { has_dot = true; break; }
+            for (size_t i = 0; i < strlen(tmp); i++) {
+                if (tmp[i] == '.' || tmp[i] == 'e' || tmp[i] == 'E' || tmp[i] == 'n' || tmp[i] == 'i') { has_dot = true; break; }
             }
             length = (size_t)snprintf(buffer, sizeof(buffer), "%s%s", tmp, has_dot ? "" : ".0");
             break;

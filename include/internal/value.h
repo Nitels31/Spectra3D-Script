@@ -308,7 +308,7 @@ void objects_free_all(VM* vm);
 
 // --- output / conversion ---
 #include <stdio.h>
-void        value_write(FILE* out, Value value);
+void        value_write(VM* vm, FILE* out, Value value);
 ObjString*  string_from_value(VM* vm, Value value);
 
 #endif /* SPS_VALUE_H */

@@ -333,7 +333,7 @@ static ObjString* json_parse_string(JsonParser* parser) {
     else parser->failed = true;
 
     ObjString* result = string_new(parser->vm, buffer, length);
-    free(buffer);
+    mem_free(&parser->vm->mem, buffer);
     return result;
 }
 
@@ -776,7 +776,7 @@ ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args
             scan++;
         }
         if (scan >= length) {
-            free(buffer);
+            mem_free(&vm->mem, buffer);
             vm_runtime_error(vm, 0, "unterminated field in the format string");
         }
 
@@ -786,7 +786,7 @@ ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args
         Value value;
         if (name_length == 0) {
             if (next_argument >= argc) {
-                free(buffer);
+                mem_free(&vm->mem, buffer);
                 vm_runtime_error(vm, 0, "not enough arguments for the format string");
             }
             value = args[next_argument++];
@@ -797,7 +797,7 @@ ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args
                 index = index * 10 + (text[field_start + i] - '0');
             }
             if (index >= argc) {
-                free(buffer);
+                mem_free(&vm->mem, buffer);
                 vm_runtime_error(vm, 0, "not enough arguments for the format string");
             }
             value = args[index];
@@ -807,11 +807,11 @@ ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args
                 ObjDict* dict = (ObjDict*)args[0].as.obj;
                 ObjString* key = string_new(vm, text + field_start, (size_t)name_length);
                 if (!dict_get(dict, value_obj(&key->obj), &value)) {
-                    free(buffer);
+                    mem_free(&vm->mem, buffer);
                     vm_runtime_error(vm, 0, "the format string has no field '%s'", key->chars);
                 }
             } else {
-                free(buffer);
+                mem_free(&vm->mem, buffer);
                 vm_runtime_error(vm, 0, "unknown field in the format string");
             }
         }
@@ -837,7 +837,7 @@ ObjString* sps_format_template(VM* vm, const char* text, int length, Value* args
 
     buffer[out] = '\0';
     ObjString* result = string_new(vm, buffer, out);
-    free(buffer);
+    mem_free(&vm->mem, buffer);
     return result;
 }
 
@@ -2059,15 +2059,12 @@ static Value print_colored(VM* vm, int argc, Value* args, const char* color_code
     term_color(stdout, color_code);
     for (int i = 0; i < argc; i++) {
         if (i > 0) fputc(' ', stdout);
-        value_write(stdout, args[i]);
+        value_write(vm, stdout, args[i]);
     }
     term_reset(stdout);
     fputc('\n', stdout);
     return value_nil();
 }
-
-// ------------------------------------------------------------------
-// GUI: lightweight, non-blocking terminal-based windowing
 // ------------------------------------------------------------------
 
 typedef struct Widget Widget;
@@ -2369,7 +2366,7 @@ const char* name = ((ObjString*)args[0].as.obj)->chars;
     term_color(stdout, code);
     for (int i = 1; i < argc; i++) {
         if (i > 1) fputc(' ', stdout);
-        value_write(stdout, args[i]);
+        value_write(vm, stdout, args[i]);
     }
     term_reset(stdout);
     fputc('\n', stdout);
@@ -2576,7 +2573,7 @@ static void print_tree_item(VM* vm, Value item, int depth, bool last) {
         for (int i = 0; i < depth; i++) fputs("    ", stdout);
         fputs("}\n", stdout);
     } else {
-        value_write(stdout, item);
+        value_write(vm, stdout, item);
         fputc('\n', stdout);
     }
 }

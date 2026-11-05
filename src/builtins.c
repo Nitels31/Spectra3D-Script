@@ -12,7 +12,7 @@ static Value builtin_print(VM* vm, int argc, Value* args, void* user) {
     (void)vm;
     for (int i = 0; i < argc; i++) {
         if (i > 0) fputc(' ', stdout);
-        value_write(stdout, args[i]);
+        value_write(vm, stdout, args[i]);
     }
     fputc('\n', stdout);
     return value_nil();
