@@ -155,7 +155,7 @@ static Value string_replace(VM* vm, int argc, Value* args, void* user) {
         buffer[length++] = str->chars[i++];
     }
     ObjString* result = string_new(vm, buffer, length);
-    free(buffer);
+    mem_free(&vm->mem, buffer);
     return value_obj(&result->obj);
 }
 
@@ -481,7 +481,7 @@ static Value list_join(VM* vm, int argc, Value* args, void* user) {
         }
     }
     ObjString* result = string_new(vm, buffer, length);
-    free(buffer);
+    mem_free(&vm->mem, buffer);
     return value_obj(&result->obj);
 }
 

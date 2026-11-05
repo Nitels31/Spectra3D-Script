@@ -81,7 +81,7 @@ static void dict_rehash(VM* vm, ObjDict* dict, uint32_t capacity) {
             dict_set(vm, dict, old_entries[i].key, old_entries[i].value);
         }
     }
-    free(old_entries);
+    mem_free(&vm->mem, old_entries);
 }
 
 static uint32_t dict_find_slot(DictEntry* entries, uint32_t capacity, Value key, uint32_t hash,

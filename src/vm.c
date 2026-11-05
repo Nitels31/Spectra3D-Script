@@ -214,16 +214,16 @@ void vm_init_globals(VM* vm) {
 void vm_free(VM* vm) {
     if (!vm) return;
     objects_free_all(vm);
-    free(vm->stack);
-    free(vm->frame_arena);
-    free(vm->frames);
-    free(vm->handlers);
+    mem_free(&vm->mem, vm->stack);
+    mem_free(&vm->mem, vm->frame_arena);
+    mem_free(&vm->mem, vm->frames);
+    mem_free(&vm->mem, vm->handlers);
     free(vm->globals);
     for (int i = 0; i < vm->native_count; i++) {
-        free(vm->natives[i].name);
-        free(vm->natives[i].entry);
+        mem_free(&vm->mem, vm->natives[i].name);
+        mem_free(&vm->mem, vm->natives[i].entry);
     }
-    free(vm->natives);
+    mem_free(&vm->mem, vm->natives);
     for (int i = 0; i < vm->host_class_count; i++) {
         HostClass* klass = vm->host_classes[i];
         for (int j = 0; j < klass->method_count; j++) free(klass->methods[j].name);
@@ -231,7 +231,7 @@ void vm_free(VM* vm) {
         free(klass->name);
         free(klass);
     }
-    free(vm->host_classes);
+    mem_free(&vm->mem, vm->host_classes);
     mem_system_release_all(&vm->mem);
     sps_testtime_report();
     free(vm);

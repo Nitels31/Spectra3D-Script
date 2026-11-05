@@ -40,14 +40,14 @@ void program_init(Program* program) {
 void program_release(Program* program) {
     for (int i = 0; i < program->proto_count; i++) {
         FunctionProto* proto = program->protos[i];
-        free(proto->code);
-        free(proto->constants);
-        free(proto->upvalues);
-        free(proto->name);
+        mem_free(&program->mem, proto->code);
+        mem_free(&program->mem, proto->constants);
+        mem_free(&program->mem, proto->upvalues);
+        mem_free(&program->mem, proto->name);
     }
-    free(program->protos);
-    free(program->classes);
-    free(program->global_names);
+    mem_free(&program->mem, program->protos);
+    mem_free(&program->mem, program->classes);
+    mem_free(&program->mem, program->global_names);
     mem_system_release_all(&program->mem);
     memset(program, 0, sizeof(*program));
 }

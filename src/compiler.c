@@ -527,12 +527,12 @@ static FuncInfo* func_registry_find(Compiler* compiler, const char* name, int le
 }
 
 // Frees the registry of the functions of a module.
-static void module_free_functions(ModuleInfo* module) {
+static void module_free_functions(MemSystem* mem, ModuleInfo* module) {
     for (int i = 0; i < module->function_count; i++) {
-        free(module->function_list[i]->globals);
-        free(module->function_list[i]);
+        mem_free(mem, module->function_list[i]->globals);
+        mem_free(mem, module->function_list[i]);
     }
-    free(module->function_list);
+    mem_free(mem, module->function_list);
     module->function_list = NULL;
     module->function_count = 0;
     module->function_cap = 0;
@@ -2468,7 +2468,7 @@ static void compile_inline_call(Compiler* compiler, Node* call, FuncInfo* info) 
     for (int i = 0; i < current->return_count; i++) {
         patch_jump(compiler, current->returns[i], end);
     }
-    free(current->returns);
+    mem_free(compiler->mem, current->returns);
 
     pop_scope(compiler, call->line);
 
@@ -3021,14 +3021,14 @@ bool compiler_compile_ex(Program* program, VM* vm, Node* ast, const char* file_n
     if (setjmp(compiler.error_jump) != 0) {
         for (int i = 0; i < compiler.module_count; i++) {
             map_free(&compiler.modules[i].globals);
-            module_free_functions(&compiler.modules[i]);
+            module_free_functions(compiler.mem, &compiler.modules[i]);
         }
-        free(compiler.modules);
+        mem_free(compiler.mem, compiler.modules);
         for (int i = 0; i < compiler.lazy_count; i++) {
-            free(compiler.lazy_imports[i].name);
-            free(compiler.lazy_imports[i].path);
+            mem_free(compiler.mem, compiler.lazy_imports[i].name);
+            mem_free(compiler.mem, compiler.lazy_imports[i].path);
         }
-        free(compiler.lazy_imports);
+        mem_free(compiler.mem, compiler.lazy_imports);
         return false;
     }
 
@@ -3080,8 +3080,8 @@ bool compiler_compile_ex(Program* program, VM* vm, Node* ast, const char* file_n
 
     for (int i = 0; i < compiler.module_count; i++) {
         map_free(&compiler.modules[i].globals);
-        module_free_functions(&compiler.modules[i]);
+        module_free_functions(compiler.mem, &compiler.modules[i]);
     }
-    free(compiler.modules);
+    mem_free(compiler.mem, compiler.modules);
     return true;
 }

@@ -236,7 +236,7 @@ char* lexer_unescape(MemSystem* mem, const char* text, int length) {
     }
     buffer[out] = '\0';
     char* result = mem_strndup(mem, buffer, out);
-    free(buffer);
+    mem_free(mem, buffer);
     return result;
 }
 
@@ -273,7 +273,7 @@ static Token scan_string(Lexer* lexer, char quote) {
                 int hi = hex_digit(*lexer->current);
                 int lo = hex_digit(lexer->current[1]);
                 if (hi < 0 || lo < 0) {
-                    free(buffer);
+                    mem_free(lexer->mem, buffer);
                     lexer_error(lexer, "invalid hex escape");
                 }
                 lexer->current += 2;
@@ -290,7 +290,7 @@ static Token scan_string(Lexer* lexer, char quote) {
                     case '"':  out = '"';  break;
                     case '\'': out = '\''; break;
                     default:
-                        free(buffer);
+                        mem_free(lexer->mem, buffer);
                         lexer_error(lexer, "unknown escape sequence");
                         out = 0;
                 }
@@ -313,7 +313,7 @@ static Token scan_string(Lexer* lexer, char quote) {
     }
 
     char* stored = mem_strndup(lexer->mem, buffer, length);
-    free(buffer);
+    mem_free(lexer->mem, buffer);
 
     Token token = make_token(lexer, TK_STRING);
     token.start = stored;
