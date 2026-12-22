@@ -16,6 +16,48 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <signal.h>
+#ifdef SPS_WITH_TELEGRAM
+#include "specgram_sps_host.h"
+#endif
+
+#ifdef SPS_WITH_TELEGRAM
+static volatile sig_atomic_t g_stop = 0;
+static void on_stop_signal(int sig) { (void)sig; g_stop = 1; }
+
+// Simple .env loader (KEY=VALUE lines, '#' comments, optional quotes).
+static void load_dotenv_file(const char* path) {
+    FILE* file = fopen(path, "rb");
+    if (!file) return;
+    char line[1024];
+    while (fgets(line, sizeof(line), file)) {
+        char* p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#' || *p == '\n' || *p == '\r' || *p == '\0') continue;
+        char* eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char* key = p;
+        char* key_end = eq - 1;
+        while (key_end >= key && (*key_end == ' ' || *key_end == '\t')) *key_end-- = '\0';
+        char* value = eq + 1;
+        while (*value == ' ' || *value == '\t') value++;
+        size_t len = strlen(value);
+        while (len > 0 && (value[len - 1] == '\n' || value[len - 1] == '\r' || value[len - 1] == ' ' || value[len - 1] == '\t')) value[--len] = '\0';
+        if (len >= 2 && value[0] == '"' && value[len - 1] == '"') {
+            value[len - 1] = '\0';
+            value++;
+        }
+        if (!*key || getenv(key)) continue;
+#ifdef _WIN32
+        _putenv_s(key, value);
+#else
+        setenv(key, value, 0);
+#endif
+    }
+    fclose(file);
+}
+#endif
 
 // the version of the language (src/api/api_version.c)
 const char* sps_version(void);
@@ -219,9 +261,22 @@ int main(int argc, char** argv) {
     bool no_e = false;
     int opt_level = 0;
     const char* project_path = NULL;
+    // the script arguments: everything after "--", plus any extra
+    // positional arguments after the source file
+    char* script_args[512];
+    int script_argc = 0;
+    bool after_dashdash = false;
 
     for (int i = 1; i < argc; i++) {
         const char* arg = argv[i];
+        if (after_dashdash) {
+            if (script_argc < 512) script_args[script_argc++] = argv[i];
+            continue;
+        }
+        if (strcmp(arg, "--") == 0) {
+            after_dashdash = true;
+            continue;
+        }
         if (strcmp(arg, "-o") == 0 && i + 1 < argc) {
             output_path = argv[++i];
         } else if (strcmp(arg, "--run") == 0) {
@@ -255,8 +310,10 @@ int main(int argc, char** argv) {
             term_reset(stderr);
             fprintf(stderr, "\n");
             return 1;
-        } else {
+        } else if (!source_path) {
             source_path = arg;
+        } else {
+            if (script_argc < 512) script_args[script_argc++] = argv[i];
         }
     }
 
@@ -283,73 +340,122 @@ int main(int argc, char** argv) {
     // without an explicit output file the program is compiled and executed
     if (!output_path && !check_only) run = true;
 
-    char* source = read_file(source_path);
-    if (!source) return 1;
-
     clock_t started = clock();
-
-    Program program;
-    program_init(&program);
-
-    VM* vm = vm_new(&program);
-    vm->script_name = source_path;
-    vm->no_e = no_e;
-
-    Parser parser;
-    memset(&parser, 0, sizeof(parser));
-    snprintf(parser.file, sizeof(parser.file), "%s", source_path);
-    Node* ast = parser_parse(&parser, &program.mem, source);
-    free(source);
-
     int status = 0;
-    if (!ast) {
-        status = 1;
-    } else if (!compiler_compile(&program, vm, ast, source_path, opt_level)) {
-        status = 1;
-    } else {
-        vm_init_globals(vm);
 
-        if (dump) dump_program(&program);
+#ifdef SPS_WITH_TELEGRAM
+    load_dotenv_file(".env");
+    signal(SIGINT, on_stop_signal);
+#ifdef SIGBREAK
+    signal(SIGBREAK, on_stop_signal);
+#endif
+#endif
 
-        if (!check_only) {
-            char default_path[512];
-            if (!output_path) {
-                make_output_path(source_path, default_path, sizeof(default_path));
-                output_path = default_path;
+    // The loop restarts the bot script in a fresh VM when the timer set by
+    // specgram.restart("<time>") expires (soft restart, same process).
+    for (;;) {
+        bool restart = false;
+        char* source = read_file(source_path);
+        if (!source) { status = 1; break; }
+
+        Program program;
+        program_init(&program);
+
+        VM* vm = vm_new(&program);
+        vm->script_name = source_path;
+        vm->no_e = no_e;
+        vm_set_script_args(vm, script_argc, script_args);
+#ifdef SPS_WITH_TELEGRAM
+        void* specgram_host = specgram_sps_register_vm(vm);
+#endif
+
+        Parser parser;
+        memset(&parser, 0, sizeof(parser));
+        snprintf(parser.file, sizeof(parser.file), "%s", source_path);
+        Node* ast = parser_parse(&parser, &program.mem, source);
+        free(source);
+
+        status = 0;
+        if (!ast) {
+            status = 1;
+        } else if (!compiler_compile(&program, vm, ast, source_path, opt_level)) {
+            status = 1;
+        } else {
+            vm_init_globals(vm);
+
+            if (dump) dump_program(&program);
+
+            if (!check_only) {
+                char default_path[512];
+                const char* out_file = output_path;
+                if (!out_file) {
+                    make_output_path(source_path, default_path, sizeof(default_path));
+                    out_file = default_path;
+                }
+                // ensure the output directory exists
+                char dir[512];
+                snprintf(dir, sizeof(dir), "%s", out_file);
+                char* last_slash = strrchr(dir, '/');
+                char* last_backslash = strrchr(dir, '\\');
+                char* sep = last_slash;
+                if (last_backslash && (!last_slash || last_backslash > last_slash)) sep = last_backslash;
+                if (sep) {
+                    *sep = '\0';
+                    #ifdef _WIN32
+                    mkdir(dir);
+                    #else
+                    mkdir(dir, 0755);
+                    #endif
+                }
+                if (!program_serialize(&program, out_file)) {
+                    status = 1;
+                }
             }
-            // ensure the output directory exists
-            char dir[512];
-            snprintf(dir, sizeof(dir), "%s", output_path);
-            char* last_slash = strrchr(dir, '/');
-            char* last_backslash = strrchr(dir, '\\');
-            char* sep = last_slash;
-            if (last_backslash && (!last_slash || last_backslash > last_slash)) sep = last_backslash;
-            if (sep) {
-                *sep = '\0';
-                #ifdef _WIN32
-                mkdir(dir);
-                #else
-                mkdir(dir, 0755);
-                #endif
-            }
-            if (!program_serialize(&program, output_path)) {
-                status = 1;
+
+            if (run && status == 0) {
+                vm_run(vm);
+                // a runtime error leaves exit_code 1; exit(n) leaves n
+                if (vm->exit_code != 0) status = vm->exit_code;
+                else if (vm->has_error) status = 1;
+#ifdef SPS_WITH_TELEGRAM
+                // Keep the process alive while a bot from this script exists.
+                if (status == 0 && specgram_sps_has_bots()) {
+                    while (!g_stop && specgram_sps_has_bots()) {
+                        if (specgram_sps_restart_due()) { restart = true; break; }
+#ifdef _WIN32
+                        _sleep(100);
+#else
+                        struct timespec pause = { 0, 100000000L };
+                        nanosleep(&pause, NULL);
+#endif
+                    }
+                    if (restart) {
+                        fprintf(stderr, "\n[SpecGram] restarting the bot...\n");
+                    } else if (g_stop) {
+                        fprintf(stderr, "\n[SpecGram] stopping...\n");
+                    }
+                    specgram_sps_shutdown();
+                    g_stop = 0;
+                }
+#endif
             }
         }
 
-        if (run && status == 0) {
-            vm_run(vm);
+        if (show_stats) vm_print_stats(vm);
+
+        if (show_time) {
+            double seconds = (double)(clock() - started) / (double)CLOCKS_PER_SEC;
+            fprintf(stderr, "[sps] %.3f s\n", seconds);
         }
+
+#ifdef SPS_WITH_TELEGRAM
+        if (specgram_host) specgram_sps_unregister_vm(specgram_host);
+#endif
+        vm_free(vm);
+        program_release(&program);
+        if (!restart) break;
     }
-
-    if (show_stats) vm_print_stats(vm);
-
-    if (show_time) {
-        double seconds = (double)(clock() - started) / (double)CLOCKS_PER_SEC;
-        fprintf(stderr, "[sps] %.3f s\n", seconds);
-    }
-
-    vm_free(vm);
-    program_release(&program);
+    for (int i = 0; i < g_project.lib_count; i++) free(g_project.lib_paths[i]);
+    g_project.lib_count = 0;
     return status;
 }

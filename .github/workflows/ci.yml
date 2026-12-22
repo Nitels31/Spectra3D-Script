@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MSYS2 (MinGW/UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ucrt64
+          update: true
+          install: >-
+            gcc
+            gcc-fortran
+            make
+            cmake
+            ninja
+            git
+
+      - name: Add MSYS2 to PATH
+        run: |
+          echo "C:\msys64\ucrt64\bin" >> $env:GITHUB_PATH
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build all targets
+        run: cmake --build build --config Release
+
+      - name: Run script tests (.sps snapshots)
+        run: tests\run_tests.bat
+
+      - name: Run C unit tests
+        run: |
+          gcc -std=c11 -O0 -Wall -Wextra -Iinclude -Isrc tests\test_mem_hard.c src\mem.c -o tests\test_mem_hard.exe
+          tests\test_mem_hard.exe
+          gcc -std=c11 -O0 -Wall -Wextra -Iinclude -Isrc tests\test_mem_hard2.c src\mem.c -o tests\test_mem_hard2.exe
+          tests\test_mem_hard2.exe
+          gcc -std=c11 -O0 -Wall -Wextra -Iinclude -Isrc tests\test_peephole.c src\compiler.c src\program.c src\mem.c src\object.c src\dict.c src\term.c src\methods.c src\vm.c src\parser.c src\lexer.c src\builtins.c src\spslib.c src\spl.c src\regex.c src\api\api_version.c -o tests\test_peephole.exe
+          tests\test_peephole.exe
+          gcc -std=c11 -O0 -Wall -Wextra -Iinclude -Isrc tests\test_oom.c src\mem.c -o tests\test_oom.exe
+          tests\test_oom.exe
+          gcc -std=c11 -O0 -Wall -Wextra -Iinclude -Isrc tests\test_edge_cases.c src\mem.c src\object.c src\dict.c src\methods.c src\spl.c src\spslib.c src\lexer.c src\parser.c src\compiler.c src\vm.c src\program.c src\builtins.c src\regex.c src\term.c src\api\api_version.c -o tests\test_edge_cases.exe
+          tests\test_edge_cases.exe
+          gcc -std=c11 -O0 -Wall -Wextra -Iinclude -Isrc tests\test_fuzz.c src\mem.c src\lexer.c -o tests\test_fuzz.exe
+          tests\test_fuzz.exe
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: spscript-build
+          path: |
+            build/bin/*.exe
+            build/lib/libsps.a
+          retention-days: 7
