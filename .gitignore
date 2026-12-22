@@ -1,2 +1,30 @@
 %USERPROFILE%/
+
 out/
+build/
+
+.vscode/
+.idea/
+
+# AI tool / chat artifacts (may contain screenshots, tokens, private chats)
+.freebuff/
+.cloud-attachments/
+log/
+new.md
+
+# Credentials & API keys
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.secret
+*secrets*
+specgram_data.json
+
+# Build artifacts
+*.o
+*.obj
+*.log
