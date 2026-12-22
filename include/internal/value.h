@@ -36,6 +36,9 @@ typedef enum {
     VAL_OBJECT,  // an instance of a user defined class
     VAL_CLASS,   // a class itself
     VAL_CLOSURE,
+    VAL_SET,
+    VAL_BYTES,
+    VAL_ITERATOR,
     VAL_NATIVE
 } ValueType;
 
@@ -52,7 +55,7 @@ struct Value {
 };
 
 typedef enum { OBJ_STRING, OBJ_LIST, OBJ_DICT, OBJ_ITERATOR, OBJ_CLASS, OBJ_INSTANCE,
-                OBJ_USERDATA, OBJ_CLOSURE, OBJ_UPVALUE } ObjType;
+                OBJ_USERDATA, OBJ_CLOSURE, OBJ_UPVALUE, OBJ_SET, OBJ_BYTES } ObjType;
 
 struct Obj {
     ObjType type;
@@ -88,8 +91,21 @@ typedef struct {
     DictEntry* entries;
 } ObjDict;
 
+// A set of values: a dictionary used as a hash set (values are nil).
+typedef struct {
+    Obj     obj;
+    ObjDict* dict;
+} ObjSet;
+
+// Binary-safe byte string.
+typedef struct {
+    Obj            obj;
+    uint32_t       len;
+    unsigned char  data[];
+} ObjBytes;
+
 // Iterator used by the "for" statement.
-typedef enum { ITER_LIST, ITER_STRING, ITER_DICT } IteratorKind;
+typedef enum { ITER_LIST, ITER_STRING, ITER_DICT, ITER_INSTANCE } IteratorKind;
 
 typedef struct {
     Obj          obj;
@@ -98,6 +114,7 @@ typedef struct {
     ObjList*     keys;    // snapshot of the keys for dictionaries
     uint32_t     index;
     uint32_t     count;
+    bool         pair_mode; // dictionaries yield [key, value] pairs
 } ObjIterator;
 
 typedef struct {
@@ -164,7 +181,12 @@ typedef struct {
     uint32_t      method_count;
     char**        method_names;
     ObjClosure**  methods;
+    bool*         method_static; // parallel to methods[] (plain malloc'd)
     ObjClosure*   init;     // sets the default values of the fields
+    uint32_t      prop_count;
+    char**        prop_names;
+    ObjClosure**  prop_getters; // parallel to prop_names (plain malloc'd)
+    ObjClosure**  prop_setters; // parallel to prop_names (plain malloc'd)
 } ObjClass;
 
 // An instance of a user defined class.
@@ -231,6 +253,9 @@ static inline Value value_obj(Obj* obj) {
         case OBJ_USERDATA: v.type = VAL_USERDATA; break;
         case OBJ_INSTANCE: v.type = VAL_OBJECT;   break;
         case OBJ_CLOSURE:  v.type = VAL_CLOSURE;  break;
+        case OBJ_ITERATOR: v.type = VAL_ITERATOR; break;
+        case OBJ_SET:      v.type = VAL_SET;      break;
+        case OBJ_BYTES:    v.type = VAL_BYTES;    break;
         default:           v.type = VAL_NIL;      break;
     }
     return v;
@@ -270,6 +295,13 @@ uint32_t   string_hash(const char* chars, size_t len);
 ObjList* list_new(VM* vm);
 void     list_push(VM* vm, ObjList* list, Value value);
 
+// --- sets and bytes ---
+
+ObjSet*  set_new(VM* vm);
+ObjBytes* bytes_new(VM* vm, const void* data, uint32_t len);
+bool     set_contains(ObjSet* set, Value value);
+bool     set_add(VM* vm, ObjSet* set, Value value); // true when newly inserted
+
 // --- dictionaries ---
 ObjDict* dict_new(VM* vm);
 bool     dict_get(ObjDict* dict, Value key, Value* out);
@@ -291,10 +323,12 @@ ObjClass*    class_new(VM* vm, const char* name, bool is_struct);
 ObjInstance* instance_new(VM* vm, ObjClass* klass);
 int          class_find_field(ObjClass* klass, const char* name);
 int          class_find_method(ObjClass* klass, const char* name);
+int          class_find_property(ObjClass* klass, const char* name);
 ObjInstance* instance_copy(VM* vm, ObjInstance* source);
 
 // --- iterators ---
 ObjIterator* iterator_new(VM* vm, Value target);
+ObjIterator* iterator_new_instance(VM* vm, Value target);
 
 // --- closures ---
 ObjClosure* closure_new(VM* vm, FunctionProto* proto);

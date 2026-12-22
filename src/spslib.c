@@ -17,6 +17,7 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
+#include <sys/stat.h>
 #else
 #include <dirent.h>
 #include <sys/stat.h>
@@ -56,6 +57,9 @@ double arg_number(VM* vm, Value value, const char* function) {
     vm_runtime_error(vm, 0, "'%s' expects a number", function);
     return 0.0;
 }
+
+// Seed for the deterministic value noise (noise2/fbm2); set by seed().
+static uint32_t g_noise_seed = 2463534242u;
 
 // ------------------------------------------------------------------
 // testtime: automatic execution time measurement
@@ -122,7 +126,9 @@ Value sps_write_file(VM* vm, int argc, Value* args, void* user) {
 
     FILE* file = fopen(path, "wb");
     if (!file) return value_bool(false);
-    size_t length = strlen(content);
+    // length-aware: an embedded NUL must not truncate the output
+    size_t length = ((ObjString*)args[1].as.obj)->len;
+    (void)content;
     fwrite(content, 1, length, file);
     fclose(file);
     return value_bool(true);
@@ -135,7 +141,8 @@ Value sps_append_file(VM* vm, int argc, Value* args, void* user) {
 
     FILE* file = fopen(path, "ab");
     if (!file) return value_bool(false);
-    fwrite(content, 1, strlen(content), file);
+    (void)content;
+    fwrite(content, 1, ((ObjString*)args[1].as.obj)->len, file);
     fclose(file);
     return value_bool(true);
 }
@@ -1846,6 +1853,15 @@ static uint32_t random_next(void) {
     return random_state;
 }
 
+Value sps_seed(VM* vm, int argc, Value* args, void* user) {
+    if (argc != 1) vm_runtime_error(vm, 0, "seed() expects exactly 1 argument");
+    uint32_t state = (uint32_t)(int64_t)arg_number(vm, args[0], "seed");
+    // xorshift never leaves the zero state
+    random_state = state != 0 ? state : 2463534242u;
+    g_noise_seed = random_state;
+    return value_nil();
+}
+
 Value sps_random(VM* vm, int argc, Value* args, void* user) {
     (void)vm;
     (void)argc;
@@ -2067,248 +2083,7 @@ static Value print_colored(VM* vm, int argc, Value* args, const char* color_code
 }
 // ------------------------------------------------------------------
 
-typedef struct Widget Widget;
 
-typedef struct {
-    char*  title;
-    int    width;
-    int    height;
-    int    x;
-    int    y;
-    bool   visible;
-    bool   closed;
-    Widget* widgets;
-    int    widget_count;
-    int    widget_cap;
-} GuiWindow;
-
-struct Widget {
-    char*  text;
-    int    x;
-    int    y;
-    int    width;
-    int    height;
-    int    type; // 0=button, 1=label, 2=input
-    char   value[256];
-    void*  callback; // native function index or sentinel
-};
-
-static GuiWindow* g_windows = NULL;
-static int g_window_count = 0;
-static int g_window_cap = 0;
-
-Value sps_gui_window(VM* vm, int argc, Value* args, void* user) {
-    (void)vm;
-    (void)user;
-    if (argc < 1 || args[0].type != VAL_STRING)
-        vm_runtime_error(vm, 0, "gui_window() expects a title string");
-    const char* title = ((ObjString*)args[0].as.obj)->chars;
-    int width = (argc > 1 && args[1].type == VAL_INT) ? (int)args[1].as.integer : 60;
-    int height = (argc > 2 && args[2].type == VAL_INT) ? (int)args[2].as.integer : 20;
-    if (width < 10) width = 10;
-    if (width > 200) width = 200;
-    if (height < 5) height = 5;
-    if (height > 100) height = 100;
-
-    if (g_window_count >= g_window_cap) {
-        int cap = g_window_cap ? g_window_cap * 2 : 4;
-        g_windows = (GuiWindow*)mem_realloc(&vm->mem, g_windows, sizeof(GuiWindow) * cap);
-        g_window_cap = cap;
-    }
-    GuiWindow* win = &g_windows[g_window_count++];
-    memset(win, 0, sizeof(*win));
-    win->title = (char*)mem_alloc(&vm->mem, strlen(title) + 1);
-    strcpy(win->title, title);
-    win->width = width;
-    win->height = height;
-    win->x = 2;
-    win->y = 2;
-    win->visible = true;
-    win->widget_cap = 4;
-    win->widgets = (Widget*)mem_alloc(&vm->mem, sizeof(Widget) * win->widget_cap);
-    return value_nil();
-}
-
-Value sps_gui_button(VM* vm, int argc, Value* args, void* user) {
-    (void)user;
-    if (argc < 4 || args[0].type != VAL_STRING || args[1].type != VAL_INT ||
-        args[2].type != VAL_INT || args[3].type != VAL_STRING)
-        vm_runtime_error(vm, 0, "gui_button() expects (window, x, y, text, [width], [callback])");
-    // window is passed as a string title (first arg is title)
-    const char* title = ((ObjString*)args[0].as.obj)->chars;
-    int x = (int)args[1].as.integer;
-    int y = (int)args[2].as.integer;
-    const char* text = ((ObjString*)args[3].as.obj)->chars;
-    if (!text) text = "";
-    int w = (argc > 4 && args[4].type == VAL_INT) ? (int)args[4].as.integer : (int)strlen(text) + 4;
-
-    GuiWindow* win = NULL;
-    for (int i = 0; i < g_window_count; i++) {
-        if (strcmp(g_windows[i].title, title) == 0) { win = &g_windows[i]; break; }
-    }
-    if (!win) vm_runtime_error(vm, 0, "gui_button() window not found: %s", title);
-
-    if (win->widget_count >= win->widget_cap) {
-        int cap = win->widget_cap * 2;
-        win->widgets = (Widget*)mem_realloc(&vm->mem, win->widgets, sizeof(Widget) * cap);
-        win->widget_cap = cap;
-    }
-    Widget* wdg = &win->widgets[win->widget_count++];
-    memset(wdg, 0, sizeof(*wdg));
-    wdg->type = 0; // button
-    wdg->x = x; wdg->y = y; wdg->width = w; wdg->height = 1;
-    {
-        size_t n = strlen(text);
-        if (n > sizeof(wdg->text) - 1) n = sizeof(wdg->text) - 1;
-        memcpy(wdg->text, text, n);
-        wdg->text[n] = '\0';
-    }
-    return value_nil();
-}
-
-Value sps_gui_label(VM* vm, int argc, Value* args, void* user) {
-    (void)user;
-    if (argc < 3 || args[0].type != VAL_STRING || args[1].type != VAL_INT ||
-        args[2].type != VAL_INT)
-        vm_runtime_error(vm, 0, "gui_label() expects (window, x, y, text)");
-    const char* title = ((ObjString*)args[0].as.obj)->chars;
-    int x = (int)args[1].as.integer;
-    int y = (int)args[2].as.integer;
-    const char* text = ((ObjString*)args[3].as.obj)->chars;
-    if (!text) text = "";
-
-    GuiWindow* win = NULL;
-    for (int i = 0; i < g_window_count; i++) {
-        if (strcmp(g_windows[i].title, title) == 0) { win = &g_windows[i]; break; }
-    }
-    if (!win) vm_runtime_error(vm, 0, "gui_label() window not found: %s", title);
-
-    if (win->widget_count >= win->widget_cap) {
-        int cap = win->widget_cap * 2;
-        win->widgets = (Widget*)mem_realloc(&vm->mem, win->widgets, sizeof(Widget) * cap);
-        win->widget_cap = cap;
-    }
-    Widget* wdg = &win->widgets[win->widget_count++];
-    memset(wdg, 0, sizeof(*wdg));
-    wdg->type = 1; // label
-    wdg->x = x; wdg->y = y; wdg->width = (int)strlen(text); wdg->height = 1;
-    {
-        size_t n = strlen(text);
-        if (n > sizeof(wdg->text) - 1) n = sizeof(wdg->text) - 1;
-        memcpy(wdg->text, text, n);
-        wdg->text[n] = '\0';
-    }
-    return value_nil();
-}
-
-Value sps_gui_input(VM* vm, int argc, Value* args, void* user) {
-    (void)user;
-    if (argc < 3 || args[0].type != VAL_STRING || args[1].type != VAL_INT ||
-        args[2].type != VAL_INT)
-        vm_runtime_error(vm, 0, "gui_input() expects (window, x, y, [width])");
-    const char* title = ((ObjString*)args[0].as.obj)->chars;
-    int x = (int)args[1].as.integer;
-    int y = (int)args[2].as.integer;
-    int w = (argc > 3 && args[3].type == VAL_INT) ? (int)args[3].as.integer : 20;
-
-    GuiWindow* win = NULL;
-    for (int i = 0; i < g_window_count; i++) {
-        if (strcmp(g_windows[i].title, title) == 0) { win = &g_windows[i]; break; }
-    }
-    if (!win) vm_runtime_error(vm, 0, "gui_input() window not found: %s", title);
-
-    if (win->widget_count >= win->widget_cap) {
-        int cap = win->widget_cap * 2;
-        win->widgets = (Widget*)mem_realloc(&vm->mem, win->widgets, sizeof(Widget) * cap);
-        win->widget_cap = cap;
-    }
-    Widget* wdg = &win->widgets[win->widget_count++];
-    memset(wdg, 0, sizeof(*wdg));
-    wdg->type = 2; // input
-    wdg->x = x; wdg->y = y; wdg->width = w; wdg->height = 1;
-    wdg->value[0] = '\0';
-    return value_nil();
-}
-
-static void gui_render_window(GuiWindow* win) {
-    if (!win->visible) return;
-    // Clear and position
-    fputs("\x1b[2J\x1b[H", stdout);
-    // Title bar
-    printf("\x1b[7m %-*.*s \x1b[0m\n", win->width, win->width, win->title);
-    // Content area
-    for (int row = 0; row < win->height - 2; row++) {
-        for (int col = 0; col < win->width; col++) fputc(' ', stdout);
-        fputc('\n', stdout);
-    }
-    // Draw widgets
-    for (int i = 0; i < win->widget_count; i++) {
-        Widget* w = &win->widgets[i];
-        if (w->y < 0 || w->y >= win->height - 1) continue;
-        printf("\x1b[%d;%dH", w->y + 2, w->x + 1);
-        if (w->type == 0) { // button
-            printf("[%s]", w->text);
-        } else if (w->type == 1) { // label
-            fputs(w->text, stdout);
-        } else if (w->type == 2) { // input
-            printf("[%s]", w->value);
-        }
-    }
-    fputs("\x1b[0m", stdout);
-    fflush(stdout);
-}
-
-Value sps_gui_show(VM* vm, int argc, Value* args, void* user) {
-    (void)vm;
-    (void)user;
-    if (argc < 1 || args[0].type != VAL_STRING)
-        vm_runtime_error(vm, 0, "gui_show() expects a window title");
-    const char* title = ((ObjString*)args[0].as.obj)->chars;
-    for (int i = 0; i < g_window_count; i++) {
-        if (strcmp(g_windows[i].title, title) == 0) {
-            g_windows[i].visible = true;
-            gui_render_window(&g_windows[i]);
-            return value_nil();
-        }
-    }
-    vm_runtime_error(vm, 0, "gui_show() window not found: %s", title);
-    return value_nil();
-}
-
-Value sps_gui_poll(VM* vm, int argc, Value* args, void* user) {
-    (void)user;
-    if (argc < 1 || args[0].type != VAL_STRING)
-        vm_runtime_error(vm, 0, "gui_poll() expects a window title");
-    const char* title = ((ObjString*)args[0].as.obj)->chars;
-    GuiWindow* win = NULL;
-    for (int i = 0; i < g_window_count; i++) {
-        if (strcmp(g_windows[i].title, title) == 0) { win = &g_windows[i]; break; }
-    }
-    if (!win) vm_runtime_error(vm, 0, "gui_poll() window not found: %s", title);
-
-    // Non-blocking: check if a key is available
-    // On Windows, use _kbhit(); on Unix, this is more complex.
-    // For simplicity, we return nil (no event) unless Enter is pressed.
-    // In a full implementation, this would read from stdin non-blocking.
-    return value_nil();
-}
-
-Value sps_gui_close(VM* vm, int argc, Value* args, void* user) {
-    (void)vm;
-    (void)user;
-    if (argc < 1 || args[0].type != VAL_STRING)
-        vm_runtime_error(vm, 0, "gui_close() expects a window title");
-    const char* title = ((ObjString*)args[0].as.obj)->chars;
-    for (int i = 0; i < g_window_count; i++) {
-        if (strcmp(g_windows[i].title, title) == 0) {
-            g_windows[i].closed = true;
-            g_windows[i].visible = false;
-            return value_nil();
-        }
-    }
-    vm_runtime_error(vm, 0, "gui_close() window not found: %s", title);
-    return value_nil();
-}
 
 Value sps_print_red(VM* vm, int argc, Value* args, void* user) {
     (void)user;
@@ -2621,4 +2396,827 @@ Value sps_print_chart(VM* vm, int argc, Value* args, void* user) {
         fputc('\n', stdout);
     }
     return value_nil();
+}
+
+// ------------------------------------------------------------------
+// game math, random helpers and deterministic noise
+// (moved into the core stdlib from the host example, so standalone
+// scripts can use clamp/lerp/... without a custom host)
+// ------------------------------------------------------------------
+
+static bool all_ints(Value* args, int count) {
+    for (int i = 0; i < count; i++) if (args[i].type != VAL_INT) return false;
+    return true;
+}
+
+static Value num_or_float(Value* args, int count, double result) {
+    if (all_ints(args, count)) return value_int((int64_t)result);
+    return value_float(result);
+}
+
+Value sps_clamp(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 3) vm_runtime_error(vm, 0, "clamp() expects 3 arguments");
+    double v = arg_number(vm, args[0], "clamp");
+    double lo = arg_number(vm, args[1], "clamp");
+    double hi = arg_number(vm, args[2], "clamp");
+    if (v < lo) v = lo;
+    if (v > hi) v = hi;
+    return num_or_float(args, 3, v);
+}
+
+Value sps_lerp(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 3) vm_runtime_error(vm, 0, "lerp() expects 3 arguments");
+    double a = arg_number(vm, args[0], "lerp");
+    double b = arg_number(vm, args[1], "lerp");
+    double t = arg_number(vm, args[2], "lerp");
+    return value_float(a + (b - a) * t);
+}
+
+Value sps_inv_lerp(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 3) vm_runtime_error(vm, 0, "invLerp() expects 3 arguments");
+    double a = arg_number(vm, args[0], "invLerp");
+    double b = arg_number(vm, args[1], "invLerp");
+    double x = arg_number(vm, args[2], "invLerp");
+    if (a == b) return value_float(0.0);
+    return value_float((x - a) / (b - a));
+}
+
+Value sps_remap(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 5) vm_runtime_error(vm, 0, "remap() expects 5 arguments");
+    double in0 = arg_number(vm, args[1], "remap");
+    double in1 = arg_number(vm, args[2], "remap");
+    double x = arg_number(vm, args[0], "remap");
+    double t = (in1 == in0) ? 0.0 : (x - in0) / (in1 - in0);
+    double out0 = arg_number(vm, args[3], "remap");
+    double out1 = arg_number(vm, args[4], "remap");
+    return value_float(out0 + (out1 - out0) * t);
+}
+
+Value sps_move_towards(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 3) vm_runtime_error(vm, 0, "moveTowards() expects 3 arguments");
+    double v = arg_number(vm, args[0], "moveTowards");
+    double target = arg_number(vm, args[1], "moveTowards");
+    double step = fabs(arg_number(vm, args[2], "moveTowards"));
+    if (v < target) return value_float(v + step < target ? v + step : target);
+    if (v > target) return value_float(v - step > target ? v - step : target);
+    return value_float(target);
+}
+
+static double wrap_range(double v, double lo, double hi) {
+    double range = hi - lo;
+    if (range == 0.0) return lo;
+    return v - range * floor((v - lo) / range);
+}
+
+Value sps_wrap(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 3) vm_runtime_error(vm, 0, "wrap() expects 3 arguments");
+    return value_float(wrap_range(arg_number(vm, args[0], "wrap"),
+                                  arg_number(vm, args[1], "wrap"),
+                                  arg_number(vm, args[2], "wrap")));
+}
+
+Value sps_repeat(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "repeat() expects 2 arguments");
+    double length = arg_number(vm, args[1], "repeat");
+    if (length == 0.0) return value_float(0.0);
+    double v = arg_number(vm, args[0], "repeat");
+    return value_float(v - length * floor(v / length));
+}
+
+Value sps_sign(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "sign() expects 1 argument");
+    double v = arg_number(vm, args[0], "sign");
+    double s = v > 0.0 ? 1.0 : (v < 0.0 ? -1.0 : 0.0);
+    if (args[0].type == VAL_INT) return value_int((int64_t)s);
+    return value_float(s);
+}
+
+Value sps_smoothstep(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 3) vm_runtime_error(vm, 0, "smoothstep() expects 3 arguments");
+    double e0 = arg_number(vm, args[0], "smoothstep");
+    double e1 = arg_number(vm, args[1], "smoothstep");
+    double x = arg_number(vm, args[2], "smoothstep");
+    double t = (e1 == e0) ? 0.0 : (x - e0) / (e1 - e0);
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    return value_float(t * t * (3.0 - 2.0 * t));
+}
+
+Value sps_ping_pong(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "pingPong() expects 2 arguments");
+    double length = arg_number(vm, args[1], "pingPong");
+    if (length <= 0.0) return value_float(0.0);
+    double v = arg_number(vm, args[0], "pingPong");
+    double m = v - (2.0 * length) * floor(v / (2.0 * length));
+    return value_float(m <= length ? m : 2.0 * length - m);
+}
+
+Value sps_fract(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "fract() expects 1 argument");
+    double v = arg_number(vm, args[0], "fract");
+    return value_float(v - floor(v));
+}
+
+Value sps_deg_to_rad(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "degToRad() expects 1 argument");
+    return value_float(arg_number(vm, args[0], "degToRad") * (3.14159265358979323846 / 180.0));
+}
+
+Value sps_rad_to_deg(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "radToDeg() expects 1 argument");
+    return value_float(arg_number(vm, args[0], "radToDeg") * (180.0 / 3.14159265358979323846));
+}
+
+static double angle_delta_deg(double a, double b) {
+    double d = fmod(b - a + 540.0, 360.0);
+    if (d < 0.0) d += 360.0;
+    return d - 180.0;
+}
+
+Value sps_angle_lerp(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 3) vm_runtime_error(vm, 0, "angleLerp() expects 3 arguments");
+    double a = arg_number(vm, args[0], "angleLerp");
+    double b = arg_number(vm, args[1], "angleLerp");
+    double t = arg_number(vm, args[2], "angleLerp");
+    return value_float(wrap_range(a + angle_delta_deg(a, b) * t, 0.0, 360.0));
+}
+
+Value sps_move_towards_angle(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 3) vm_runtime_error(vm, 0, "moveTowardsAngle() expects 3 arguments");
+    double a = arg_number(vm, args[0], "moveTowardsAngle");
+    double b = arg_number(vm, args[1], "moveTowardsAngle");
+    double step = fabs(arg_number(vm, args[2], "moveTowardsAngle"));
+    double d = angle_delta_deg(a, b);
+    if (fabs(d) <= step) return value_float(wrap_range(b, 0.0, 360.0));
+    return value_float(wrap_range(a + (d > 0.0 ? step : -step), 0.0, 360.0));
+}
+
+static double random_unit(void) {
+    return (double)random_next() / 4294967296.0;
+}
+
+Value sps_randf_range(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "randfRange() expects 2 arguments");
+    double a = arg_number(vm, args[0], "randfRange");
+    double b = arg_number(vm, args[1], "randfRange");
+    return value_float(a + (b - a) * random_unit());
+}
+
+Value sps_rand_choice(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "randChoice() expects 1 argument");
+    ObjList* list = (ObjList*)list_of(vm, args[0]).as.obj;
+    if (list->count == 0) vm_runtime_error(vm, 0, "randChoice() of an empty list");
+    return list->items[random_next() % list->count];
+}
+
+Value sps_shuffle(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "shuffle() expects 1 argument");
+    ObjList* list = (ObjList*)list_of(vm, args[0]).as.obj;
+    for (int64_t i = (int64_t)list->count - 1; i > 0; i--) {
+        uint32_t j = random_next() % (uint32_t)(i + 1);
+        Value tmp = list->items[i];
+        list->items[i] = list->items[j];
+        list->items[j] = tmp;
+    }
+    return args[0];
+}
+
+Value sps_random_point(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc > 1) vm_runtime_error(vm, 0, "randomPoint() expects 0 or 1 arguments");
+    double radius = argc == 1 ? arg_number(vm, args[0], "randomPoint") : 1.0;
+    double angle = random_unit() * 2.0 * 3.14159265358979323846;
+    double dist = radius * sqrt(random_unit());
+    ObjList* point = list_new(vm);
+    list_push(vm, point, value_float(cos(angle) * dist));
+    list_push(vm, point, value_float(sin(angle) * dist));
+    return value_obj(&point->obj);
+}
+
+static uint32_t noise_hash(int32_t x, int32_t y, uint32_t salt) {
+    uint32_t h = g_noise_seed ^ salt ^ ((uint32_t)x * 0x9E3779B1u) ^ ((uint32_t)y * 0x85EBCA6Bu);
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    return h;
+}
+
+static double value_noise2(double x, double y, uint32_t salt) {
+    int32_t xi = (int32_t)floor(x);
+    int32_t yi = (int32_t)floor(y);
+    double xf = x - (double)xi;
+    double yf = y - (double)yi;
+    double u = xf * xf * (3.0 - 2.0 * xf);
+    double v = yf * yf * (3.0 - 2.0 * yf);
+    double c00 = (double)noise_hash(xi, yi, salt) / 4294967296.0;
+    double c10 = (double)noise_hash(xi + 1, yi, salt) / 4294967296.0;
+    double c01 = (double)noise_hash(xi, yi + 1, salt) / 4294967296.0;
+    double c11 = (double)noise_hash(xi + 1, yi + 1, salt) / 4294967296.0;
+    double top = c00 + (c10 - c00) * u;
+    double bottom = c01 + (c11 - c01) * u;
+    return top + (bottom - top) * v;
+}
+
+Value sps_noise2(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "noise2() expects 2 arguments");
+    return value_float(value_noise2(arg_number(vm, args[0], "noise2"),
+                                    arg_number(vm, args[1], "noise2"), 0u));
+}
+
+Value sps_fbm2(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 2 || argc > 3) vm_runtime_error(vm, 0, "fbm2() expects 2 or 3 arguments");
+    double x = arg_number(vm, args[0], "fbm2");
+    double y = arg_number(vm, args[1], "fbm2");
+    int octaves = argc == 3 ? (int)arg_number(vm, args[2], "fbm2") : 4;
+    if (octaves < 1) octaves = 1;
+    if (octaves > 8) octaves = 8;
+    double amp = 0.5, freq = 1.0, sum = 0.0, norm = 0.0;
+    for (int i = 0; i < octaves; i++) {
+        sum += amp * value_noise2(x * freq, y * freq, (uint32_t)(i + 1));
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+    return value_float(norm > 0.0 ? sum / norm : 0.0);
+}
+
+// ------------------------------------------------------------------
+// collections: enumerate, any/all, reversed, sorted, by-key helpers
+// ------------------------------------------------------------------
+
+static Value call_one(VM* vm, Value fn, Value in, const char* name) {
+    Value out;
+    if (!vm_call_value(vm, fn, 1, &in, &out)) {
+        vm_runtime_error(vm, 0, "the function of %s() failed", name);
+    }
+    return out;
+}
+
+Value sps_enumerate(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 1 || argc > 2) vm_runtime_error(vm, 0, "enumerate() expects 1 or 2 arguments");
+    ObjList* source = (ObjList*)list_of(vm, args[0]).as.obj;
+    int64_t start = argc == 2 ? arg_int(vm, args[1], "enumerate") : 0;
+    ObjList* result = list_new(vm);
+    for (uint32_t i = 0; i < source->count; i++) {
+        ObjList* pair = list_new(vm);
+        list_push(vm, pair, value_int(start + (int64_t)i));
+        list_push(vm, pair, source->items[i]);
+        list_push(vm, result, value_obj(&pair->obj));
+    }
+    return value_obj(&result->obj);
+}
+
+Value sps_any(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 1 || argc > 2) vm_runtime_error(vm, 0, "any() expects 1 or 2 arguments");
+    ObjList* list = (ObjList*)list_of(vm, args[0]).as.obj;
+    for (uint32_t i = 0; i < list->count; i++) {
+        Value v = argc == 2 ? call_one(vm, args[1], list->items[i], "any") : list->items[i];
+        if (value_is_truthy(v)) return value_bool(true);
+    }
+    return value_bool(false);
+}
+
+Value sps_all(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 1 || argc > 2) vm_runtime_error(vm, 0, "all() expects 1 or 2 arguments");
+    ObjList* list = (ObjList*)list_of(vm, args[0]).as.obj;
+    for (uint32_t i = 0; i < list->count; i++) {
+        Value v = argc == 2 ? call_one(vm, args[1], list->items[i], "all") : list->items[i];
+        if (!value_is_truthy(v)) return value_bool(false);
+    }
+    return value_bool(true);
+}
+
+Value sps_reversed(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "reversed() expects 1 argument");
+    ObjList* source = (ObjList*)list_of(vm, args[0]).as.obj;
+    ObjList* result = list_new(vm);
+    for (int64_t i = (int64_t)source->count - 1; i >= 0; i--) {
+        list_push(vm, result, source->items[i]);
+    }
+    return value_obj(&result->obj);
+}
+
+static int compare_values_qsort(const void* a, const void* b) {
+    int result = 0;
+    if (values_compare(*(const Value*)a, *(const Value*)b, &result)) return result;
+    return 0;
+}
+
+Value sps_sorted(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 1 || argc > 2) vm_runtime_error(vm, 0, "sorted() expects 1 or 2 arguments");
+    ObjList* source = (ObjList*)list_of(vm, args[0]).as.obj;
+    ObjList* result = list_new(vm);
+    for (uint32_t i = 0; i < source->count; i++) list_push(vm, result, source->items[i]);
+    if (result->count > 1) qsort(result->items, result->count, sizeof(Value), compare_values_qsort);
+    if (argc == 2 && value_is_truthy(args[1])) {
+        for (uint32_t i = 0, j = result->count ? result->count - 1 : 0; i < j; i++, j--) {
+            Value tmp = result->items[i];
+            result->items[i] = result->items[j];
+            result->items[j] = tmp;
+        }
+    }
+    return value_obj(&result->obj);
+}
+
+Value sps_min_by(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "minBy() expects 2 arguments");
+    ObjList* list = (ObjList*)list_of(vm, args[0]).as.obj;
+    if (list->count == 0) vm_runtime_error(vm, 0, "minBy() of an empty list");
+    Value best = list->items[0];
+    Value best_key = call_one(vm, args[1], best, "minBy");
+    for (uint32_t i = 1; i < list->count; i++) {
+        Value key = call_one(vm, args[1], list->items[i], "minBy");
+        int cmp = 0;
+        if (!values_compare(key, best_key, &cmp)) vm_runtime_error(vm, 0, "minBy() requires comparable keys");
+        if (cmp < 0) { best = list->items[i]; best_key = key; }
+    }
+    return best;
+}
+
+Value sps_max_by(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "maxBy() expects 2 arguments");
+    ObjList* list = (ObjList*)list_of(vm, args[0]).as.obj;
+    if (list->count == 0) vm_runtime_error(vm, 0, "maxBy() of an empty list");
+    Value best = list->items[0];
+    Value best_key = call_one(vm, args[1], best, "maxBy");
+    for (uint32_t i = 1; i < list->count; i++) {
+        Value key = call_one(vm, args[1], list->items[i], "maxBy");
+        int cmp = 0;
+        if (!values_compare(key, best_key, &cmp)) vm_runtime_error(vm, 0, "maxBy() requires comparable keys");
+        if (cmp > 0) { best = list->items[i]; best_key = key; }
+    }
+    return best;
+}
+
+static void require_dict_key(VM* vm, Value key, const char* function) {
+    // hashable keys: scalars, strings and object-like values (by identity);
+    // lists, dictionaries and nil cannot be keys
+    if (key.type == VAL_LIST || key.type == VAL_DICT || key.type == VAL_NIL) {
+        vm_runtime_error(vm, 0, "%s() produced an unhashable key", function);
+    }
+}
+
+Value sps_group_by(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "groupBy() expects 2 arguments");
+    ObjList* list = (ObjList*)list_of(vm, args[0]).as.obj;
+    ObjDict* result = dict_new(vm);
+    for (uint32_t i = 0; i < list->count; i++) {
+        Value key = call_one(vm, args[1], list->items[i], "groupBy");
+        require_dict_key(vm, key, "groupBy");
+        Value group;
+        ObjList* bucket;
+        if (dict_get(result, key, &group)) {
+            bucket = (ObjList*)group.as.obj;
+        } else {
+            bucket = list_new(vm);
+            dict_set(vm, result, key, value_obj(&bucket->obj));
+        }
+        list_push(vm, bucket, list->items[i]);
+    }
+    return value_obj(&result->obj);
+}
+
+Value sps_count_by(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 2) vm_runtime_error(vm, 0, "countBy() expects 2 arguments");
+    ObjList* list = (ObjList*)list_of(vm, args[0]).as.obj;
+    ObjDict* result = dict_new(vm);
+    for (uint32_t i = 0; i < list->count; i++) {
+        Value key = call_one(vm, args[1], list->items[i], "countBy");
+        require_dict_key(vm, key, "countBy");
+        Value current;
+        int64_t n = 0;
+        if (dict_get(result, key, &current) && current.type == VAL_INT) n = current.as.integer;
+        dict_set(vm, result, key, value_int(n + 1));
+    }
+    return value_obj(&result->obj);
+}
+
+// ------------------------------------------------------------------
+// files, paths, encodings
+// ------------------------------------------------------------------
+
+static bool read_entire_file(const char* path, char** out_data, size_t* out_len) {
+    FILE* file = fopen(path, "rb");
+    if (!file) return false;
+    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return false; }
+    long size = ftell(file);
+    if (size < 0) size = 0;
+    fseek(file, 0, SEEK_SET);
+    char* data = (char*)malloc((size_t)size + 1);
+    if (!data) { fclose(file); return false; }
+    size_t got = fread(data, 1, (size_t)size, file);
+    fclose(file);
+    data[got] = '\0';
+    *out_data = data;
+    *out_len = got;
+    return true;
+}
+
+Value sps_load_json(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "loadJson() expects 1 argument");
+    const char* path = arg_string(vm, args[0], "loadJson");
+    char* data = NULL;
+    size_t length = 0;
+    if (!read_entire_file(path, &data, &length)) {
+        vm_runtime_error(vm, 0, "cannot open '%s'", path);
+    }
+    bool ok = false;
+    Value result = sps_json_parse_text(vm, data, length, &ok);
+    free(data);
+    if (!ok) vm_runtime_error(vm, 0, "'%s' is not a valid JSON document", path);
+    return result;
+}
+
+Value sps_save_json(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 2 || argc > 3) vm_runtime_error(vm, 0, "saveJson() expects 2 or 3 arguments");
+    const char* path = arg_string(vm, args[0], "saveJson");
+    bool pretty = argc == 3 && value_is_truthy(args[2]);
+    Value wrap[1] = { args[1] };
+    ObjString* text = (ObjString*)sps_json_pretty(vm, 1, wrap, NULL).as.obj;
+    if (!pretty) {
+        // strip the indentation/newlines the pretty writer produced by re-writing compactly
+        TextBuffer buffer;
+        buffer_init(&buffer);
+        json_write_value(&buffer, args[1], false, 0);
+        FILE* file = fopen(path, "wb");
+        if (!file) { free(buffer.data); return value_bool(false); }
+        fwrite(buffer.data, 1, buffer.length, file);
+        fclose(file);
+        free(buffer.data);
+        return value_bool(true);
+    }
+    FILE* file = fopen(path, "wb");
+    if (!file) return value_bool(false);
+    fwrite(text->chars, 1, text->len, file);
+    fclose(file);
+    return value_bool(true);
+}
+
+Value sps_read_lines(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "readLines() expects 1 argument");
+    Value text_value = sps_read_file(vm, argc, args, NULL);
+    ObjList* result = list_new(vm);
+    if (text_value.type != VAL_STRING) return value_obj(&result->obj);
+    ObjString* text = (ObjString*)text_value.as.obj;
+    uint32_t start = 0;
+    for (uint32_t i = 0; i <= text->len; i++) {
+        if (i == text->len || text->chars[i] == '\n') {
+            if (i == text->len && start == text->len) break; // trailing newline: no phantom line
+            uint32_t end = i;
+            if (end > start && text->chars[end - 1] == '\r') end--;
+            ObjString* line = string_new(vm, text->chars + start, end - start);
+            list_push(vm, result, value_obj(&line->obj));
+            start = i + 1;
+        }
+    }
+    return value_obj(&result->obj);
+}
+
+Value sps_path_join(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc < 1) vm_runtime_error(vm, 0, "pathJoin() expects at least 1 argument");
+    TextBuffer buffer;
+    buffer_init(&buffer);
+    for (int i = 0; i < argc; i++) {
+        ObjString* part = (ObjString*)args[i].as.obj;
+        if (args[i].type != VAL_STRING) vm_runtime_error(vm, 0, "pathJoin() expects strings");
+        if (buffer.length > 0) {
+            char last = buffer.data[buffer.length - 1];
+            if (last != '/' && last != '\\') buffer_putc(&buffer, '/');
+        }
+        uint32_t skip = 0;
+        if (i > 0) while (skip < part->len && (part->chars[skip] == '/' || part->chars[skip] == '\\')) skip++;
+        buffer_append(&buffer, part->chars + skip, part->len - skip);
+    }
+    ObjString* result = string_new(vm, buffer.data, buffer.length);
+    free(buffer.data);
+    return value_obj(&result->obj);
+}
+
+static int64_t path_last_sep(ObjString* text) {
+    for (int64_t i = (int64_t)text->len - 1; i >= 0; i--) {
+        if (text->chars[i] == '/' || text->chars[i] == '\\') return i;
+    }
+    return -1;
+}
+
+Value sps_path_dir(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1 || args[0].type != VAL_STRING) vm_runtime_error(vm, 0, "pathDir() expects a string");
+    ObjString* text = (ObjString*)args[0].as.obj;
+    int64_t sep = path_last_sep(text);
+    if (sep < 0) return value_obj(&string_new(vm, "", 0)->obj);
+    if (sep == 0) return value_obj(&string_new(vm, text->chars, 1)->obj);
+    return value_obj(&string_new(vm, text->chars, (size_t)sep)->obj);
+}
+
+Value sps_path_name(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1 || args[0].type != VAL_STRING) vm_runtime_error(vm, 0, "pathName() expects a string");
+    ObjString* text = (ObjString*)args[0].as.obj;
+    int64_t sep = path_last_sep(text);
+    uint32_t start = sep >= 0 ? (uint32_t)sep + 1 : 0;
+    return value_obj(&string_new(vm, text->chars + start, text->len - start)->obj);
+}
+
+Value sps_path_ext(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1 || args[0].type != VAL_STRING) vm_runtime_error(vm, 0, "pathExt() expects a string");
+    ObjString* text = (ObjString*)args[0].as.obj;
+    int64_t sep = path_last_sep(text);
+    for (int64_t i = (int64_t)text->len - 1; i > sep; i--) {
+        if (text->chars[i] == '.') {
+            return value_obj(&string_new(vm, text->chars + i + 1, text->len - (uint32_t)i - 1)->obj);
+        }
+    }
+    return value_obj(&string_new(vm, "", 0)->obj);
+}
+
+Value sps_is_dir(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "isDir() expects 1 argument");
+    const char* path = arg_string(vm, args[0], "isDir");
+    struct stat st;
+    if (stat(path, &st) != 0) return value_bool(false);
+    return value_bool(S_ISDIR(st.st_mode) != 0);
+}
+
+Value sps_cwd(VM* vm, int argc, Value* args, void* user) {
+    (void)argc; (void)args; (void)user;
+    char buffer[1024];
+#ifdef _WIN32
+    if (!_getcwd(buffer, sizeof(buffer))) return value_obj(&string_new(vm, "", 0)->obj);
+#else
+    if (!getcwd(buffer, sizeof(buffer))) return value_obj(&string_new(vm, "", 0)->obj);
+#endif
+    return value_obj(&string_new_cstr(vm, buffer)->obj);
+}
+
+static void collect_files_recursive(VM* vm, ObjList* out, const char* dir) {
+#ifdef _WIN32
+    size_t dir_len = strlen(dir);
+    char* pattern = (char*)malloc(dir_len + 3);
+    if (!pattern) return;
+    snprintf(pattern, dir_len + 3, "%s/*", dir);
+    WIN32_FIND_DATAA data;
+    HANDLE handle = FindFirstFileA(pattern, &data);
+    free(pattern);
+    if (handle == INVALID_HANDLE_VALUE) return;
+    do {
+        if (strcmp(data.cFileName, ".") == 0 || strcmp(data.cFileName, "..") == 0) continue;
+        char* full = (char*)malloc(dir_len + strlen(data.cFileName) + 2);
+        if (!full) continue;
+        snprintf(full, dir_len + strlen(data.cFileName) + 2, "%s/%s", dir, data.cFileName);
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            collect_files_recursive(vm, out, full);
+        } else {
+            ObjString* name = string_new_cstr(vm, full);
+            list_push(vm, out, value_obj(&name->obj));
+        }
+        free(full);
+    } while (FindNextFileA(handle, &data));
+    FindClose(handle);
+#else
+    DIR* directory = opendir(dir);
+    if (!directory) return;
+    struct dirent* entry;
+    while ((entry = readdir(directory)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        size_t dir_len = strlen(dir);
+        char* full = (char*)malloc(dir_len + strlen(entry->d_name) + 2);
+        if (!full) continue;
+        snprintf(full, dir_len + strlen(entry->d_name) + 2, "%s/%s", dir, entry->d_name);
+        struct stat st;
+        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+            collect_files_recursive(vm, out, full);
+        } else {
+            ObjString* name = string_new_cstr(vm, full);
+            list_push(vm, out, value_obj(&name->obj));
+        }
+        free(full);
+    }
+    closedir(directory);
+#endif
+}
+
+Value sps_list_files_recursive(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "listFilesRecursive() expects 1 argument");
+    const char* dir = arg_string(vm, args[0], "listFilesRecursive");
+    ObjList* result = list_new(vm);
+    collect_files_recursive(vm, result, dir);
+    return value_obj(&result->obj);
+}
+
+static uint32_t hash_mix(uint32_t h, uint32_t x) {
+    h ^= x;
+    h *= 16777619u;
+    return h;
+}
+
+static uint32_t hash_value_mix(Value value) {
+    switch (value.type) {
+        case VAL_NIL: return 0x9E3779B9u;
+        case VAL_BOOL: return hash_mix(2166136261u, value.as.boolean ? 1u : 0u);
+        case VAL_INT: {
+            uint32_t x = (uint32_t)value.as.integer;
+            x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15;
+            return x;
+        }
+        case VAL_FLOAT:
+        case VAL_FLOAT32: {
+            double d = value.as.number;
+            uint64_t bits = 0;
+            memcpy(&bits, &d, sizeof(bits));
+            return (uint32_t)bits ^ (uint32_t)(bits >> 32);
+        }
+        case VAL_STRING: return ((ObjString*)value.as.obj)->hash;
+        case VAL_LIST: {
+            ObjList* list = (ObjList*)value.as.obj;
+            uint32_t h = 2166136261u;
+            for (uint32_t i = 0; i < list->count; i++) h = hash_mix(h, hash_value_mix(list->items[i]));
+            return h;
+        }
+        case VAL_DICT: {
+            ObjDict* dict = (ObjDict*)value.as.obj;
+            uint32_t h = 0;
+            for (uint32_t i = 0; i < dict->capacity; i++) {
+                if (dict->entries[i].state != 1) continue;
+                h += hash_mix(hash_value_mix(dict->entries[i].key), hash_value_mix(dict->entries[i].value));
+            }
+            return h;
+        }
+        case VAL_BYTES: {
+            ObjBytes* bytes = (ObjBytes*)value.as.obj;
+            uint32_t h = 2166136261u;
+            for (uint32_t i = 0; i < bytes->len; i++) h = hash_mix(h, bytes->data[i]);
+            return h;
+        }
+        case VAL_SET: {
+            ObjSet* set = (ObjSet*)value.as.obj;
+            uint32_t h = 0;
+            for (uint32_t i = 0; i < set->dict->capacity; i++) {
+                if (set->dict->entries[i].state == 1) h += hash_value_mix(set->dict->entries[i].key);
+            }
+            return h;
+        }
+        default: return (uint32_t)(uintptr_t)value.as.obj;
+    }
+}
+
+Value sps_hash(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "hash() expects 1 argument");
+    return value_int((int64_t)hash_value_mix(args[0]));
+}
+
+static const char B64_ALPHABET[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+Value sps_base64_encode(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    const unsigned char* data = NULL;
+    uint32_t len = 0;
+    if (argc != 1) vm_runtime_error(vm, 0, "base64Encode() expects 1 argument");
+    if (args[0].type == VAL_STRING) {
+        data = (const unsigned char*)((ObjString*)args[0].as.obj)->chars;
+        len = ((ObjString*)args[0].as.obj)->len;
+    } else if (args[0].type == VAL_BYTES) {
+        data = ((ObjBytes*)args[0].as.obj)->data;
+        len = ((ObjBytes*)args[0].as.obj)->len;
+    } else {
+        vm_runtime_error(vm, 0, "base64Encode() expects a string or bytes");
+    }
+    size_t out_len = ((len + 2) / 3) * 4;
+    char* out = (char*)mem_alloc(&vm->mem, out_len + 1);
+    size_t o = 0;
+    for (uint32_t i = 0; i < len; i += 3) {
+        uint32_t remain = len - i;
+        uint32_t a = data[i];
+        uint32_t b = remain > 1 ? data[i + 1] : 0;
+        uint32_t c = remain > 2 ? data[i + 2] : 0;
+        out[o++] = B64_ALPHABET[a >> 2];
+        out[o++] = B64_ALPHABET[((a & 3) << 4) | (b >> 4)];
+        out[o++] = remain > 1 ? B64_ALPHABET[((b & 15) << 2) | (c >> 6)] : '=';
+        out[o++] = remain > 2 ? B64_ALPHABET[c & 63] : '=';
+    }
+    out[o] = '\0';
+    ObjString* result = string_new(vm, out, o);
+    mem_free(&vm->mem, out);
+    return value_obj(&result->obj);
+}
+
+static int base64_value(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+Value sps_base64_decode(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1 || args[0].type != VAL_STRING) vm_runtime_error(vm, 0, "base64Decode() expects a string");
+    ObjString* text = (ObjString*)args[0].as.obj;
+    char* out = (char*)mem_alloc(&vm->mem, text->len + 1);
+    size_t o = 0;
+    int acc = 0, acc_bits = 0;
+    for (uint32_t i = 0; i < text->len; i++) {
+        char c = text->chars[i];
+        if (c == '=') break;
+        if (c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;
+        int v = base64_value(c);
+        if (v < 0) vm_runtime_error(vm, 0, "base64Decode(): invalid character");
+        acc = (acc << 6) | v;
+        acc_bits += 6;
+        if (acc_bits >= 8) {
+            acc_bits -= 8;
+            out[o++] = (char)((acc >> acc_bits) & 0xFF);
+        }
+    }
+    ObjBytes* result = bytes_new(vm, out, (uint32_t)o);
+    mem_free(&vm->mem, out);
+    return value_obj(&result->obj);
+}
+
+Value sps_hex_encode(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    const unsigned char* data = NULL;
+    uint32_t len = 0;
+    if (argc != 1) vm_runtime_error(vm, 0, "hexEncode() expects 1 argument");
+    if (args[0].type == VAL_STRING) {
+        data = (const unsigned char*)((ObjString*)args[0].as.obj)->chars;
+        len = ((ObjString*)args[0].as.obj)->len;
+    } else if (args[0].type == VAL_BYTES) {
+        data = ((ObjBytes*)args[0].as.obj)->data;
+        len = ((ObjBytes*)args[0].as.obj)->len;
+    } else {
+        vm_runtime_error(vm, 0, "hexEncode() expects a string or bytes");
+    }
+    static const char hex[] = "0123456789abcdef";
+    char* out = (char*)mem_alloc(&vm->mem, (size_t)len * 2 + 1);
+    for (uint32_t i = 0; i < len; i++) {
+        unsigned char b = data[i];
+        out[i * 2] = hex[b >> 4];
+        out[i * 2 + 1] = hex[b & 15];
+    }
+    ObjString* result = string_new(vm, out, (size_t)len * 2);
+    mem_free(&vm->mem, out);
+    return value_obj(&result->obj);
+}
+
+static int hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+Value sps_hex_decode(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1 || args[0].type != VAL_STRING) vm_runtime_error(vm, 0, "hexDecode() expects a string");
+    ObjString* text = (ObjString*)args[0].as.obj;
+    if (text->len % 2 != 0) vm_runtime_error(vm, 0, "hexDecode() expects an even number of digits");
+    char* out = (char*)mem_alloc(&vm->mem, text->len / 2 + 1);
+    for (uint32_t i = 0; i < text->len; i += 2) {
+        int hi = hex_value(text->chars[i]);
+        int lo = hex_value(text->chars[i + 1]);
+        if (hi < 0 || lo < 0) vm_runtime_error(vm, 0, "hexDecode(): invalid character");
+        out[i / 2] = (char)((hi << 4) | lo);
+    }
+    ObjBytes* result = bytes_new(vm, out, text->len / 2);
+    mem_free(&vm->mem, out);
+    return value_obj(&result->obj);
 }

@@ -30,6 +30,9 @@ SpsValue sps_internal_to_api(Value value) {
         case VAL_HOSTCLASS: result.type = SPS_CLASS; result.as.pointer = value.as.pointer; break;
         case VAL_CLOSURE:
         case VAL_NATIVE:   result.type = SPS_FUNCTION; result.as.pointer = value.as.obj; break;
+        case VAL_SET:      result.type = SPS_SET; result.as.pointer = value.as.obj; break;
+        case VAL_BYTES:    result.type = SPS_BYTES; result.as.pointer = value.as.obj; break;
+        case VAL_ITERATOR: result.type = SPS_ITERATOR; result.as.pointer = value.as.obj; break;
     }
     return result;
 }
@@ -103,6 +106,9 @@ Value sps_internal_from_api(SpsContext* context, SpsValue value) {
             break;
         case SPS_CLASS:    result.type = VAL_CLASS; result.as.obj = (Obj*)value.as.pointer; break;
         case SPS_FUNCTION: result.type = VAL_CLOSURE; result.as.obj = (Obj*)value.as.pointer; break;
+        case SPS_SET:      result.type = VAL_SET; result.as.obj = (Obj*)value.as.pointer; break;
+        case SPS_BYTES:    result.type = VAL_BYTES; result.as.obj = (Obj*)value.as.pointer; break;
+        case SPS_ITERATOR: result.type = VAL_ITERATOR; result.as.obj = (Obj*)value.as.pointer; break;
     }
     return result;
 }

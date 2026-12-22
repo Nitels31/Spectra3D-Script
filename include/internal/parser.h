@@ -20,6 +20,11 @@ typedef struct {
     SpsParseErrorHandler on_error;
     void*   error_user;
     char    file[512];   // the name of the file for the diagnostics
+    char**  enum_names;  // registered enum names (for payload constructors)
+    int*    enum_lens;
+    int     enum_count;
+    int     enum_cap;
+    int     no_tuple;    // >0 inside call arguments/literals: no "a, b =" tuples
 } Parser;
 
 // Returns NULL if a syntax error was found.

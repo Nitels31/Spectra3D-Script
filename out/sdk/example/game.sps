@@ -94,6 +94,40 @@ coin.layer = 2
 collider.layer = 1
 collider.mask = 3
 
+// --- the 2D render ---
+var heroTexture = loadTexture("assets/hero.png", 64, 64)
+
+var hero = Sprite2D()
+hero.setTexture(heroTexture.name)
+hero.setPosition(120, 80)
+hero.setSize(64, 64)
+hero.zIndex = 10
+hero.tint = color(1.0, 0.9, 0.2, 1.0)
+hero.flipX = true
+
+var coinSprite = Sprite2D()
+coinSprite.setTexture("assets/coin.png")
+coinSprite.setPosition(220, 80)
+coinSprite.setSize(32, 32)
+coinSprite.zIndex = 5
+
+var camera2d = Camera2D()
+camera2d.zoom = 2.0
+camera2d.follow(player)
+
+// --- the buses of the audio ---
+var musicBus = createBus("music")
+musicBus.setVolume(0.5)
+music.bus = "music"
+
+var effectsBus = createBus("effects")
+effectsBus.setVolume(0.75)
+
+var effect = AudioSource()
+effect.sound = "coin.wav"
+effect.volume = 0.8
+effect.bus = "effects"
+
 // --- the events of the game ---
 on("coin_taken", "on_coin_taken")
 on("enemy_spawned", "on_enemy")
@@ -179,11 +213,49 @@ def helper(value) {
     return value * 2
 }
 
+// --- the 2D render and the buses of the audio ---
+def on_render_2d() {
+    // the camera follows the player
+    var point = camera2d.worldToScreen(10, 20)
+    log("the point on the screen:", point.x, point.y)
+    var back = camera2d.screenToWorld(point.x, point.y)
+    log("the point in the world:", back.x, back.y)
+
+    // the sprites are drawn in the order of their zIndex
+    hero.draw()
+    renderBegin()
+    renderClear(color(0.1, 0.1, 0.2, 1.0))
+    renderSetViewport(0, 0, 800, 600)
+    renderDrawSprite(hero)
+    renderDrawSprite(coinSprite)
+    renderDrawRect(20, 20, 120, 60, color(0.2, 0.6, 1.0, 0.5), true)
+    renderDrawCircle(400, 300, 48, color(1.0, 0.5, 0.0, 1.0), false)
+    renderDrawLine(0, 0, 800, 600, color(0.3, 0.3, 0.3, 1.0))
+    renderDrawText("coins: 1", 16, 24, 18.0, color(1.0, 1.0, 1.0, 1.0))
+    renderEnd()
+
+    // the volume of the source is the volume of the bus times the master
+    setMasterVolume(0.75)
+    setBusVolume("music", 0.5)
+    log("the master volume is", getMasterVolume())
+    for name in listBuses() {
+        log("the bus", name)
+    }
+    music.play()
+    effect.play()
+    // the muted bus is silent
+    muteBus("effects", true)
+    effect.play()
+    musicBus.pause()
+    musicBus.resume()
+}
+
 def start() {
     log("the script is ready")
     stopSound("theme.ogg")
     log("the helper gives", callFunction("helper", 21))
     log("the math:", lerp(0, 10, 0.5), wrap(370, 0, 360), sign(-4))
     log("the screen:", screenToWorld(400, 300))
+    on_render_2d()
     return scene.count()
 }

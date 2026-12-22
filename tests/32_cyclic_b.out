@@ -1,0 +1,1 @@
+tests\32_cyclic_b.sps:2: error: module 'b' has no symbol 'value'

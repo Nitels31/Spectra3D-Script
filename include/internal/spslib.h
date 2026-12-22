@@ -135,6 +135,7 @@ Value sps_math_tau(VM* vm, int argc, Value* args, void* user);
 Value sps_math_inf(VM* vm, int argc, Value* args, void* user);
 Value sps_math_nan(VM* vm, int argc, Value* args, void* user);
 
+Value sps_seed(VM* vm, int argc, Value* args, void* user);
 Value sps_random(VM* vm, int argc, Value* args, void* user);
 Value sps_random_range(VM* vm, int argc, Value* args, void* user);
 
@@ -166,17 +167,55 @@ Value sps_print_magenta(VM* vm, int argc, Value* args, void* user);
 Value sps_print_bold(VM* vm, int argc, Value* args, void* user);
 Value sps_print_colored(VM* vm, int argc, Value* args, void* user);
 
+// game math, collections, files/paths and encodings (core stdlib)
+Value sps_clamp(VM* vm, int argc, Value* args, void* user);
+Value sps_lerp(VM* vm, int argc, Value* args, void* user);
+Value sps_inv_lerp(VM* vm, int argc, Value* args, void* user);
+Value sps_remap(VM* vm, int argc, Value* args, void* user);
+Value sps_move_towards(VM* vm, int argc, Value* args, void* user);
+Value sps_wrap(VM* vm, int argc, Value* args, void* user);
+Value sps_repeat(VM* vm, int argc, Value* args, void* user);
+Value sps_sign(VM* vm, int argc, Value* args, void* user);
+Value sps_smoothstep(VM* vm, int argc, Value* args, void* user);
+Value sps_ping_pong(VM* vm, int argc, Value* args, void* user);
+Value sps_fract(VM* vm, int argc, Value* args, void* user);
+Value sps_deg_to_rad(VM* vm, int argc, Value* args, void* user);
+Value sps_rad_to_deg(VM* vm, int argc, Value* args, void* user);
+Value sps_angle_lerp(VM* vm, int argc, Value* args, void* user);
+Value sps_move_towards_angle(VM* vm, int argc, Value* args, void* user);
+Value sps_randf_range(VM* vm, int argc, Value* args, void* user);
+Value sps_rand_choice(VM* vm, int argc, Value* args, void* user);
+Value sps_shuffle(VM* vm, int argc, Value* args, void* user);
+Value sps_random_point(VM* vm, int argc, Value* args, void* user);
+Value sps_noise2(VM* vm, int argc, Value* args, void* user);
+Value sps_fbm2(VM* vm, int argc, Value* args, void* user);
+Value sps_enumerate(VM* vm, int argc, Value* args, void* user);
+Value sps_any(VM* vm, int argc, Value* args, void* user);
+Value sps_all(VM* vm, int argc, Value* args, void* user);
+Value sps_reversed(VM* vm, int argc, Value* args, void* user);
+Value sps_sorted(VM* vm, int argc, Value* args, void* user);
+Value sps_min_by(VM* vm, int argc, Value* args, void* user);
+Value sps_max_by(VM* vm, int argc, Value* args, void* user);
+Value sps_group_by(VM* vm, int argc, Value* args, void* user);
+Value sps_count_by(VM* vm, int argc, Value* args, void* user);
+Value sps_load_json(VM* vm, int argc, Value* args, void* user);
+Value sps_save_json(VM* vm, int argc, Value* args, void* user);
+Value sps_read_lines(VM* vm, int argc, Value* args, void* user);
+Value sps_path_join(VM* vm, int argc, Value* args, void* user);
+Value sps_path_dir(VM* vm, int argc, Value* args, void* user);
+Value sps_path_name(VM* vm, int argc, Value* args, void* user);
+Value sps_path_ext(VM* vm, int argc, Value* args, void* user);
+Value sps_is_dir(VM* vm, int argc, Value* args, void* user);
+Value sps_cwd(VM* vm, int argc, Value* args, void* user);
+Value sps_list_files_recursive(VM* vm, int argc, Value* args, void* user);
+Value sps_hash(VM* vm, int argc, Value* args, void* user);
+Value sps_base64_encode(VM* vm, int argc, Value* args, void* user);
+Value sps_base64_decode(VM* vm, int argc, Value* args, void* user);
+Value sps_hex_encode(VM* vm, int argc, Value* args, void* user);
+Value sps_hex_decode(VM* vm, int argc, Value* args, void* user);
+
 // Parses a HEX color string into RGB components.
 // Accepts "#RRGGBB", "RRGGBB", "#RGB", "RGB". Returns false on failure.
 bool parse_hex_color(const char* text, int* r, int* g, int* b);
-
-// GUI: lightweight, non-blocking windowing (ANSI terminal-based)
-Value sps_gui_window(VM* vm, int argc, Value* args, void* user);
-Value sps_gui_button(VM* vm, int argc, Value* args, void* user);
-Value sps_gui_label(VM* vm, int argc, Value* args, void* user);
-Value sps_gui_input(VM* vm, int argc, Value* args, void* user);
-Value sps_gui_show(VM* vm, int argc, Value* args, void* user);
-Value sps_gui_poll(VM* vm, int argc, Value* args, void* user);
-Value sps_gui_close(VM* vm, int argc, Value* args, void* user);
 
 #endif /* SPS_STDLIB_H */

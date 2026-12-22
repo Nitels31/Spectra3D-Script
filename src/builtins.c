@@ -9,10 +9,15 @@
 #include <string.h>
 
 static Value builtin_print(VM* vm, int argc, Value* args, void* user) {
-    (void)vm;
+    (void)user;
     for (int i = 0; i < argc; i++) {
         if (i > 0) fputc(' ', stdout);
-        value_write(vm, stdout, args[i]);
+        if (args[i].type == VAL_OBJECT && vm_has_method(vm, args[i], "toString")) {
+            ObjString* text = string_from_value(vm, args[i]);
+            fwrite(text->chars, 1, text->len, stdout);
+        } else {
+            value_write(vm, stdout, args[i]);
+        }
     }
     fputc('\n', stdout);
     return value_nil();
@@ -32,8 +37,193 @@ static Value builtin_len(VM* vm, int argc, Value* args, void* user) {
     }
     if (args[0].type == VAL_LIST) return value_int(((ObjList*)args[0].as.obj)->count);
     if (args[0].type == VAL_DICT) return value_int(((ObjDict*)args[0].as.obj)->count);
+    if (args[0].type == VAL_SET) return value_int(((ObjSet*)args[0].as.obj)->dict->count);
+    if (args[0].type == VAL_BYTES) return value_int(((ObjBytes*)args[0].as.obj)->len);
+    if (args[0].type == VAL_ITERATOR) {
+        ObjIterator* iter = (ObjIterator*)args[0].as.obj;
+        int64_t total = iter->count;
+        if (iter->kind == ITER_LIST) total = (int64_t)((ObjList*)iter->target.as.obj)->count;
+        int64_t left = total - (int64_t)iter->index;
+        return value_int(left > 0 ? left : 0);
+    }
+    if (args[0].type == VAL_OBJECT && vm_has_method(vm, args[0], "length")) {
+        Value out;
+        if (vm_call_method(vm, args[0], "length", 0, NULL, &out) && out.type == VAL_INT) return out;
+        vm_runtime_error(vm, 0, "the 'length' method must return an int");
+    }
     vm_runtime_error(vm, 0, "len() is not supported for this type");
     return value_nil();
+}
+
+// next(iterator): the following value, or nil at the end (generators)
+static Value builtin_next(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1) vm_runtime_error(vm, 0, "next() expects exactly 1 argument");
+    if (args[0].type != VAL_ITERATOR) vm_runtime_error(vm, 0, "next() expects an iterator");
+    ObjIterator* iter = (ObjIterator*)args[0].as.obj;
+    uint32_t limit = iter->count;
+    if (iter->kind == ITER_LIST) {
+        uint32_t current = ((ObjList*)iter->target.as.obj)->count;
+        if (current < limit) limit = current;
+    }
+    if (iter->index >= limit) return value_nil();
+    Value next;
+    switch (iter->kind) {
+        case ITER_LIST:
+            next = ((ObjList*)iter->target.as.obj)->items[iter->index];
+            break;
+        case ITER_STRING: {
+            ObjString* str = (ObjString*)iter->target.as.obj;
+            next = value_obj(&string_new(vm, str->chars + iter->index, 1)->obj);
+            break;
+        }
+        default:
+            next = iter->keys->items[iter->index];
+            break;
+    }
+    iter->index++;
+    return next;
+}
+
+static void set_add_value(VM* vm, ObjSet* set, Value value) {
+    if (value.type == VAL_LIST || value.type == VAL_DICT || value.type == VAL_NIL) {
+        vm_runtime_error(vm, 0, "unhashable value in set()");
+    }
+    dict_set(vm, set->dict, value, value_nil());
+}
+
+static Value builtin_set(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    ObjSet* set = set_new(vm);
+    if (argc == 0) return value_obj(&set->obj);
+    if (argc == 1) {
+        Value source = args[0];
+        if (source.type == VAL_LIST) {
+            ObjList* list = (ObjList*)source.as.obj;
+            for (uint32_t i = 0; i < list->count; i++) set_add_value(vm, set, list->items[i]);
+            return value_obj(&set->obj);
+        }
+        if (source.type == VAL_DICT) {
+            ObjDict* dict = (ObjDict*)source.as.obj;
+            for (uint32_t i = 0; i < dict->capacity; i++) {
+                if (dict->entries[i].state == 1) set_add_value(vm, set, dict->entries[i].key);
+            }
+            return value_obj(&set->obj);
+        }
+        if (source.type == VAL_SET) {
+            ObjSet* other = (ObjSet*)source.as.obj;
+            for (uint32_t i = 0; i < other->dict->capacity; i++) {
+                if (other->dict->entries[i].state == 1) set_add_value(vm, set, other->dict->entries[i].key);
+            }
+            return value_obj(&set->obj);
+        }
+        if (source.type == VAL_STRING) {
+            ObjString* text = (ObjString*)source.as.obj;
+            for (uint32_t i = 0; i < text->len; i++) {
+                set_add_value(vm, set, value_obj(&string_new(vm, text->chars + i, 1)->obj));
+            }
+            return value_obj(&set->obj);
+        }
+        if (source.type == VAL_BYTES) {
+            ObjBytes* bytes = (ObjBytes*)source.as.obj;
+            for (uint32_t i = 0; i < bytes->len; i++) set_add_value(vm, set, value_int(bytes->data[i]));
+            return value_obj(&set->obj);
+        }
+    }
+    for (int i = 0; i < argc; i++) set_add_value(vm, set, args[i]);
+    return value_obj(&set->obj);
+}
+
+static Value builtin_bytes(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc == 0) return value_obj(&bytes_new(vm, NULL, 0)->obj);
+    if (argc != 1) vm_runtime_error(vm, 0, "bytes() expects 0 or 1 argument");
+    Value source = args[0];
+    if (source.type == VAL_STRING) {
+        ObjString* text = (ObjString*)source.as.obj;
+        return value_obj(&bytes_new(vm, text->chars, text->len)->obj);
+    }
+    if (source.type == VAL_BYTES) {
+        ObjBytes* bytes = (ObjBytes*)source.as.obj;
+        return value_obj(&bytes_new(vm, bytes->data, bytes->len)->obj);
+    }
+    if (source.type == VAL_LIST) {
+        ObjList* list = (ObjList*)source.as.obj;
+        ObjBytes* bytes = bytes_new(vm, NULL, list->count);
+        for (uint32_t i = 0; i < list->count; i++) {
+            if (list->items[i].type != VAL_INT || list->items[i].as.integer < 0 ||
+                list->items[i].as.integer > 255) {
+                vm_runtime_error(vm, 0, "bytes() list items must be integers in 0..255");
+            }
+            bytes->data[i] = (unsigned char)list->items[i].as.integer;
+        }
+        return value_obj(&bytes->obj);
+    }
+    if (source.type == VAL_INT) {
+        if (source.as.integer < 0 || source.as.integer > 16777216) {
+            vm_runtime_error(vm, 0, "bytes() size out of range");
+        }
+        return value_obj(&bytes_new(vm, NULL, (uint32_t)source.as.integer)->obj);
+    }
+    vm_runtime_error(vm, 0, "bytes() expects a string, bytes, a list of ints or a size");
+    return value_nil();
+}
+
+static bool bytes_arg_data(VM* vm, Value value, const unsigned char** data, uint32_t* len,
+                           const char* function) {
+    if (value.type == VAL_BYTES) {
+        *data = ((ObjBytes*)value.as.obj)->data;
+        *len = ((ObjBytes*)value.as.obj)->len;
+        return true;
+    }
+    if (value.type == VAL_STRING) {
+        *data = (const unsigned char*)((ObjString*)value.as.obj)->chars;
+        *len = ((ObjString*)value.as.obj)->len;
+        return true;
+    }
+    vm_runtime_error(vm, 0, "'%s' expects bytes or a string", function);
+    return false;
+}
+
+static Value builtin_read_bytes(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1 || args[0].type != VAL_STRING) vm_runtime_error(vm, 0, "readBytes() expects a string path");
+    const char* path = ((ObjString*)args[0].as.obj)->chars;
+    FILE* file = fopen(path, "rb");
+    if (!file) return value_nil();
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    if (size < 0) size = 0;
+    fseek(file, 0, SEEK_SET);
+    char* buffer = (char*)mem_alloc(&vm->mem, (size_t)size + 1);
+    size_t got = fread(buffer, 1, (size_t)size, file);
+    fclose(file);
+    Value result = value_obj(&bytes_new(vm, buffer, (uint32_t)got)->obj);
+    mem_free(&vm->mem, buffer);
+    return result;
+}
+
+static Value builtin_write_bytes(VM* vm, int argc, Value* args, void* user, bool append) {
+    (void)user;
+    if (argc != 2 || args[0].type != VAL_STRING) {
+        vm_runtime_error(vm, 0, "%s() expects a path and bytes", append ? "appendBytes" : "writeBytes");
+    }
+    const unsigned char* data = NULL;
+    uint32_t len = 0;
+    bytes_arg_data(vm, args[1], &data, &len, append ? "appendBytes" : "writeBytes");
+    FILE* file = fopen(((ObjString*)args[0].as.obj)->chars, append ? "ab" : "wb");
+    if (!file) return value_bool(false);
+    if (len) fwrite(data, 1, len, file);
+    fclose(file);
+    return value_bool(true);
+}
+
+static Value builtin_write_bytes_fn(VM* vm, int argc, Value* args, void* user) {
+    return builtin_write_bytes(vm, argc, args, user, false);
+}
+
+static Value builtin_append_bytes(VM* vm, int argc, Value* args, void* user) {
+    return builtin_write_bytes(vm, argc, args, user, true);
 }
 
 static Value builtin_str(VM* vm, int argc, Value* args, void* user) {
@@ -129,6 +319,9 @@ static Value builtin_type(VM* vm, int argc, Value* args, void* user) {
         case VAL_CLASS:   name = "class"; break;
         case VAL_CLOSURE: name = "fn"; break;
         case VAL_NATIVE:  name = "fn"; break;
+        case VAL_SET:     name = "set"; break;
+        case VAL_BYTES:   name = "bytes"; break;
+        case VAL_ITERATOR: name = "iterator"; break;
     }
     ObjString* result = string_new_cstr(vm, name);
     return value_obj(&result->obj);
@@ -209,33 +402,48 @@ static bool list_of_numbers(VM* vm, Value value, ObjList** out) {
 }
 
 static Value builtin_min(VM* vm, int argc, Value* args, void* user) {
-    if (argc != 1) vm_runtime_error(vm, 0, "min() expects exactly 1 argument");
+    (void)user;
+    if (argc < 1) vm_runtime_error(vm, 0, "min() expects at least 1 argument");
+    // one list argument keeps the historical meaning; anything else is variadic
+    Value* items = args;
+    uint32_t count = (uint32_t)argc;
     ObjList* list = NULL;
-    list_of_numbers(vm, args[0], &list);
-    if (list->count == 0) vm_runtime_error(vm, 0, "min() of an empty list");
-    Value best = list->items[0];
-    for (uint32_t i = 1; i < list->count; i++) {
+    if (argc == 1 && args[0].type == VAL_LIST) {
+        list = (ObjList*)args[0].as.obj;
+        items = list->items;
+        count = list->count;
+    }
+    if (count == 0) vm_runtime_error(vm, 0, "min() of an empty list");
+    Value best = items[0];
+    for (uint32_t i = 1; i < count; i++) {
         int cmp = 0;
-        if (!values_compare(list->items[i], best, &cmp)) {
+        if (!values_compare(items[i], best, &cmp)) {
             vm_runtime_error(vm, 0, "min() requires comparable values");
         }
-        if (cmp < 0) best = list->items[i];
+        if (cmp < 0) best = items[i];
     }
     return best;
 }
 
 static Value builtin_max(VM* vm, int argc, Value* args, void* user) {
-    if (argc != 1) vm_runtime_error(vm, 0, "max() expects exactly 1 argument");
+    (void)user;
+    if (argc < 1) vm_runtime_error(vm, 0, "max() expects at least 1 argument");
+    Value* items = args;
+    uint32_t count = (uint32_t)argc;
     ObjList* list = NULL;
-    list_of_numbers(vm, args[0], &list);
-    if (list->count == 0) vm_runtime_error(vm, 0, "max() of an empty list");
-    Value best = list->items[0];
-    for (uint32_t i = 1; i < list->count; i++) {
+    if (argc == 1 && args[0].type == VAL_LIST) {
+        list = (ObjList*)args[0].as.obj;
+        items = list->items;
+        count = list->count;
+    }
+    if (count == 0) vm_runtime_error(vm, 0, "max() of an empty list");
+    Value best = items[0];
+    for (uint32_t i = 1; i < count; i++) {
         int cmp = 0;
-        if (!values_compare(list->items[i], best, &cmp)) {
+        if (!values_compare(items[i], best, &cmp)) {
             vm_runtime_error(vm, 0, "max() requires comparable values");
         }
-        if (cmp > 0) best = list->items[i];
+        if (cmp > 0) best = items[i];
     }
     return best;
 }
@@ -312,6 +520,41 @@ static Value builtin_chr(VM* vm, int argc, Value* args, void* user) {
         buffer[n++] = (char)(0x80 | (cp & 0x3F));
     }
     ObjString* result = string_new(vm, buffer, (size_t)n);
+    return value_obj(&result->obj);
+}
+
+static Value builtin_exit(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    int code = 0;
+    if (argc == 1) {
+        if (args[0].type == VAL_INT) code = (int)args[0].as.integer;
+        else if (args[0].type == VAL_FLOAT || args[0].type == VAL_FLOAT32) code = (int)args[0].as.number;
+        else vm_runtime_error(vm, 0, "exit() expects an integer code");
+    } else if (argc != 0) {
+        vm_runtime_error(vm, 0, "exit() expects at most 1 argument");
+    }
+    vm->exit_code = code;
+    if (vm->error_jump != NULL) {
+        // unwind like an uncaught error, but without reporting one
+        longjmp(*vm->error_jump, 2);
+    }
+    exit(code);
+    return value_nil();
+}
+
+static Value builtin_getenv(VM* vm, int argc, Value* args, void* user) {
+    (void)user;
+    if (argc != 1 || args[0].type != VAL_STRING) {
+        vm_runtime_error(vm, 0, "getenv() expects a string");
+    }
+    ObjString* name = (ObjString*)args[0].as.obj;
+    char* buffer = (char*)mem_alloc(&vm->mem, name->len + 1);
+    memcpy(buffer, name->chars, name->len);
+    buffer[name->len] = '\0';
+    const char* value = getenv(buffer);
+    mem_free(&vm->mem, buffer);
+    if (!value) return value_nil();
+    ObjString* result = string_new_cstr(vm, value);
     return value_obj(&result->obj);
 }
 
@@ -477,15 +720,6 @@ const BuiltinDef SPS_BUILTINS[] = {
     { "printTree",       sps_print_tree },
     { "printChart",      sps_print_chart },
 
-    // GUI
-    { "gui_window",   sps_gui_window },
-    { "gui_button",   sps_gui_button },
-    { "gui_label",    sps_gui_label },
-    { "gui_input",    sps_gui_input },
-    { "gui_show",     sps_gui_show },
-    { "gui_poll",     sps_gui_poll },
-    { "gui_close",    sps_gui_close },
-
     // colored output
     { "printRed",      sps_print_red },
     { "printGreen",    sps_print_green },
@@ -495,6 +729,88 @@ const BuiltinDef SPS_BUILTINS[] = {
     { "printMagenta",  sps_print_magenta },
     { "printBold",     sps_print_bold },
     { "printColored",  sps_print_colored },
+
+    // process control (appended: builtin indices are baked into .spc files)
+    { "exit",   builtin_exit },
+    { "getenv", builtin_getenv },
+    { "seed",   sps_seed },
+
+    // game math and random helpers (in the core: standalone scripts need them too)
+    { "clamp",           sps_clamp },
+    { "lerp",            sps_lerp },
+    { "invLerp",         sps_inv_lerp },
+    { "remap",           sps_remap },
+    { "moveTowards",     sps_move_towards },
+    { "move_towards",    sps_move_towards },
+    { "wrap",            sps_wrap },
+    { "repeat",          sps_repeat },
+    { "sign",            sps_sign },
+    { "smoothstep",      sps_smoothstep },
+    { "pingPong",        sps_ping_pong },
+    { "fract",           sps_fract },
+    { "degToRad",        sps_deg_to_rad },
+    { "deg_to_rad",      sps_deg_to_rad },
+    { "radToDeg",        sps_rad_to_deg },
+    { "rad_to_deg",      sps_rad_to_deg },
+    { "angleLerp",       sps_angle_lerp },
+    { "moveTowardsAngle", sps_move_towards_angle },
+    { "randfRange",      sps_randf_range },
+    { "randf_range",     sps_randf_range },
+    { "randChoice",      sps_rand_choice },
+    { "rand_choice",     sps_rand_choice },
+    { "shuffle",         sps_shuffle },
+    { "randomPoint",     sps_random_point },
+    { "noise2",          sps_noise2 },
+    { "fbm2",            sps_fbm2 },
+
+    // collections
+    { "enumerate", sps_enumerate },
+    { "any",       sps_any },
+    { "all",       sps_all },
+    { "reversed",  sps_reversed },
+    { "sorted",    sps_sorted },
+    { "minBy",     sps_min_by },
+    { "maxBy",     sps_max_by },
+    { "groupBy",   sps_group_by },
+    { "countBy",   sps_count_by },
+
+    // files, paths and encodings
+    { "loadJson",           sps_load_json },
+    { "load_json",          sps_load_json },
+    { "saveJson",           sps_save_json },
+    { "save_json",          sps_save_json },
+    { "readLines",          sps_read_lines },
+    { "read_lines",         sps_read_lines },
+    { "pathJoin",           sps_path_join },
+    { "path_join",          sps_path_join },
+    { "pathDir",            sps_path_dir },
+    { "path_dir",           sps_path_dir },
+    { "pathName",           sps_path_name },
+    { "path_name",          sps_path_name },
+    { "pathExt",            sps_path_ext },
+    { "path_ext",           sps_path_ext },
+    { "isDir",              sps_is_dir },
+    { "is_dir",             sps_is_dir },
+    { "cwd",                sps_cwd },
+    { "listFilesRecursive", sps_list_files_recursive },
+    { "hash",               sps_hash },
+    { "base64Encode",       sps_base64_encode },
+    { "base64_encode",      sps_base64_encode },
+    { "base64Decode",       sps_base64_decode },
+    { "base64_decode",      sps_base64_decode },
+    { "hexEncode",          sps_hex_encode },
+    { "hex_encode",         sps_hex_encode },
+    { "hexDecode",          sps_hex_decode },
+    { "hex_decode",         sps_hex_decode },
+    { "next",               builtin_next },
+    { "set",                builtin_set },
+    { "bytes",              builtin_bytes },
+    { "readBytes",          builtin_read_bytes },
+    { "read_bytes",         builtin_read_bytes },
+    { "writeBytes",         builtin_write_bytes_fn },
+    { "write_bytes",        builtin_write_bytes_fn },
+    { "appendBytes",        builtin_append_bytes },
+    { "append_bytes",       builtin_append_bytes },
 };
 
 const int SPS_BUILTIN_COUNT = (int)(sizeof(SPS_BUILTINS) / sizeof(SPS_BUILTINS[0]));

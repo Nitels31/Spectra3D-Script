@@ -11,6 +11,8 @@
 #define VM_STACK_HEADROOM    256         // headroom for opcode growth
 #define VM_FRAME_ARENA_INIT   (1u << 16)  // initial local slots capacity
 #define VM_FRAME_INIT         256         // initial frame capacity
+#define VM_MAX_FRAMES         65536       // call depth limit (catchable stack overflow)
+#define VM_FRAME_ARENA_MAX    (1u << 20)  // frame arena limit in Value slots
 #define VM_HANDLER_INIT       64          // initial handler capacity
 
 typedef struct {
@@ -22,6 +24,8 @@ typedef struct {
     int         line;       // line of the instruction being executed
     bool        discards_result; // the frame keeps the stack as it is on return
     int         handler_base;   // the number of error handlers on entry
+    ObjList*    gen_items;      // generator collector (NULL unless is_generator)
+    bool        is_generator;
 } CallFrame;
 
 typedef struct {
@@ -80,9 +84,13 @@ struct VM {
     void*        error_user;
     bool         has_error;
     int          no_ex_depth;   // nesting depth of --ex (no binary exception) blocks
+    int          tostring_depth; // re-entrancy guard for toString() conversion
+    char**       script_args;   // borrowed pointers (not owned), for the "args" global
+    int          script_argc;
 };
 
 VM*   vm_new(Program* program);
+void  vm_set_script_args(VM* vm, int argc, char** argv); // borrowed, not owned
 void  vm_free(VM* vm);
 void  vm_init_globals(VM* vm);
 Value  vm_run(VM* vm);
@@ -96,6 +104,9 @@ int   vm_register_host_class(VM* vm, const char* name);
 
 // Calls a function of the language from the outside of the virtual machine.
 bool  vm_call_value(VM* vm, Value callee, int argc, Value* args, Value* out);
+// Calls a script method ("length", "next", "toString", ...) on an instance.
+bool  vm_call_method(VM* vm, Value self, const char* name, int argc, Value* args, Value* out);
+bool  vm_has_method(VM* vm, Value self, const char* name);
 
 void  vm_runtime_error(VM* vm, int line, const char* fmt, ...);
 void  vm_print_stats(VM* vm);

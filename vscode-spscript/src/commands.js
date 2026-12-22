@@ -17,12 +17,52 @@ async function saveIfNeeded(document) {
     return await document.save();
 }
 
+async function selectCompiler() {
+    const picked = await vscode.window.showOpenDialog({
+        canSelectFiles: true,
+        canSelectFolders: false,
+        canSelectMany: false,
+        title: 'Select the Spectra3D Script compiler (spsc)'
+    });
+    if (!picked || !picked.length) return null;
+    const target = picked[0].fsPath;
+    const scope = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length
+        ? vscode.ConfigurationTarget.Workspace
+        : vscode.ConfigurationTarget.Global;
+    await config.getConfig().update('compilerPath', target, scope);
+    compiler.clearCache();
+    vscode.window.showInformationMessage('SPScript: compiler set to ' + target);
+    return target;
+}
+
+// Resolves the compiler and asks the user when it cannot be found.
+async function getCompiler(document) {
+    const startDir = document ? path.dirname(document.uri.fsPath) : undefined;
+    const resolved = compiler.resolveCompiler(startDir);
+    if (compiler.isResolved(resolved)) return resolved;
+
+    const action = await vscode.window.showErrorMessage(
+        'SPScript: cannot find spsc. Select the compiler or set "spscript.compilerPath".',
+        'Select compiler...'
+    );
+    if (action === 'Select compiler...') {
+        await selectCompiler();
+        compiler.clearCache();
+        const retry = compiler.resolveCompiler(startDir);
+        if (compiler.isResolved(retry)) return retry;
+    }
+    return null;
+}
+
 async function checkDocument(document) {
     if (!document || document.languageId !== 'spscript') return;
     if (!config.isDiagnosticsEnabled()) return;
 
-    const c = compiler.resolveCompiler();
-    const result = await compiler.runCompiler(c, ['--check', document.uri.fsPath]);
+    const c = await getCompiler(document);
+    if (!c) return;
+
+    const result = await compiler.runCompiler(c, ['--check', document.uri.fsPath],
+        path.dirname(document.uri.fsPath));
     const found = compiler.parseDiagnostics(result.output);
     diagnostics.set(document.uri, found);
 }
@@ -46,7 +86,8 @@ async function runFile(editor, extraArgs) {
     await checkDocument(document);
 
     const file = document.uri.fsPath;
-    const c = compiler.resolveCompiler();
+    const c = await getCompiler(document);
+    if (!c) return;
     const root = compiler.workspaceRoot();
     const cwd = root || path.dirname(file);
     const extra = config.getRunArguments();
@@ -65,7 +106,8 @@ async function compileFile(editor) {
     await checkDocument(document);
 
     const file = document.uri.fsPath;
-    const c = compiler.resolveCompiler();
+    const c = await getCompiler(document);
+    if (!c) return;
     const root = compiler.workspaceRoot();
     const cwd = root || path.dirname(file);
 
@@ -103,6 +145,9 @@ function registerCommands(context) {
         vscode.commands.registerCommand('spscript.checkFile', () =>
             checkFile(vscode.window.activeTextEditor)
         ),
+        vscode.commands.registerCommand('spscript.selectCompiler', () =>
+            selectCompiler()
+        ),
         vscode.languages.registerCompletionItemProvider('spscript', {
             provideCompletionItems(doc, pos) {
                 return completion.provideCompletions(doc, pos);
@@ -111,6 +156,11 @@ function registerCommands(context) {
         vscode.workspace.onDidSaveTextDocument((document) => {
             if (document.fileName.endsWith('.sps') && config.isCheckOnSave()) {
                 checkDocument(document);
+            }
+        }),
+        vscode.workspace.onDidChangeConfiguration((event) => {
+            if (event.affectsConfiguration('spscript.compilerPath')) {
+                compiler.clearCache();
             }
         })
     );
@@ -122,5 +172,6 @@ module.exports = {
     checkFile,
     runFile,
     compileFile,
-    runWithArgs
+    runWithArgs,
+    selectCompiler
 };

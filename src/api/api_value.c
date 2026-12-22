@@ -91,6 +91,14 @@ int sps_value_length(SpsValue value) {
             ObjDict* dict = (ObjDict*)value.as.pointer;
             return (int)dict->count;
         }
+        case SPS_SET: {
+            ObjSet* set = (ObjSet*)value.as.pointer;
+            return (int)set->dict->count;
+        }
+        case SPS_BYTES: {
+            ObjBytes* bytes = (ObjBytes*)value.as.pointer;
+            return (int)bytes->len;
+        }
         default: return 0;
     }
 }
@@ -108,6 +116,9 @@ const char* sps_type_name(SpsType type) {
         case SPS_CLASS:    return "class";
         case SPS_USERDATA: return "object";
         case SPS_FUNCTION: return "fn";
+        case SPS_SET:      return "set";
+        case SPS_BYTES:    return "bytes";
+        case SPS_ITERATOR: return "iterator";
     }
     return "?";
 }

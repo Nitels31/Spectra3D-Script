@@ -18,9 +18,11 @@ int main(void) {
     memset(big, 'A', 1024 * 1024 - 1);
     big[1024 * 1024 - 1] = '\0';
 
-    ObjString* str = string_new(NULL, big, strlen(big));
+    VM* vm = vm_new(&program);
+    ObjString* str = string_new(vm, big, strlen(big));
     if (!str) {
         printf("FAIL: string_new returned NULL\n");
+        vm_free(vm);
         return 1;
     }
 
@@ -34,6 +36,7 @@ int main(void) {
         (void)ba;
     }
 
+    vm_free(vm);
     program_release(&program);
     printf("VM stress test passed (string alloc/free through hybrid mem system)\n");
     return 0;

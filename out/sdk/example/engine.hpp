@@ -7,7 +7,9 @@
 #ifndef SPS_EXAMPLE_ENGINE_H
 #define SPS_EXAMPLE_ENGINE_H
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <set>
@@ -55,6 +57,13 @@ struct Color {
     Color() = default;
     Color(float r, float g, float b, float a) : r(r), g(g), b(b), a(a) {}
 };
+
+// The colour in the text: "1.00, 0.50, 0.00, 1.00".
+inline std::string color_text(const Color& color) {
+    char buffer[64];
+    snprintf(buffer, sizeof(buffer), "%.2f, %.2f, %.2f, %.2f", color.r, color.g, color.b, color.a);
+    return std::string(buffer);
+}
 
 struct Quaternion {
     float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
@@ -236,6 +245,8 @@ struct AudioSource {
     float       pitch = 1.0f;
     bool        loop = false;
     bool        playing = false;
+    bool        paused = false;
+    std::string bus;        // the name of the bus where it plays
     Vec3        position;
 };
 
@@ -322,6 +333,50 @@ struct Material {
     float       shininess = 0.0f;
     Shader*     shader = nullptr;
     std::map<std::string, float> uniforms;   // the uniforms of the material
+};
+
+// ------------------------------------------------------------------
+// the objects of the 2D render
+// ------------------------------------------------------------------
+
+// The texture of the 2D render.
+struct Texture {
+    std::string name;
+    int         width = 0;
+    int         height = 0;
+};
+
+// The sprite of the 2D render.
+struct Sprite2D {
+    std::string texture;
+    float       x = 0.0f;
+    float       y = 0.0f;
+    float       width = 0.0f;
+    float       height = 0.0f;
+    float       rotation = 0.0f;
+    bool        visible = true;
+    int         zIndex = 0;
+    Color       tint;
+    bool        flipX = false;
+    bool        flipY = false;
+};
+
+// The camera of the 2D render.
+struct Camera2D {
+    float       x = 0.0f;
+    float       y = 0.0f;
+    float       zoom = 1.0f;
+    float       rotation = 0.0f;
+    Entity*     entity = nullptr;    // the followed entity
+    Sprite2D*   sprite = nullptr;    // the followed sprite
+};
+
+// The bus of the audio: a group of the sources with its own volume.
+struct AudioBus {
+    std::string name;
+    float       volume = 1.0f;
+    bool        muted = false;
+    float       pitch = 1.0f;
 };
 
 struct RaycastHit {
@@ -443,6 +498,111 @@ public:
 
     void set_volume(const std::string& name, float volume) {
         sounds_[name].volume = volume;
+    }
+
+    // --- the buses of the audio ----------------------------------------
+
+    // The bus of the audio: a group of the sources.
+    AudioBus* create_bus(const std::string& name) {
+        AudioBus* found = find_bus(name);
+        if (found) return found;
+        AudioBus* bus = new AudioBus();
+        bus->name = name;
+        buses_.push_back(bus);
+        printf("[audio] the bus %s is created\n", name.c_str());
+        return bus;
+    }
+
+    AudioBus* find_bus(const std::string& name) const {
+        for (AudioBus* bus : buses_) {
+            if (bus->name == name) return bus;
+        }
+        return nullptr;
+    }
+
+    // The names of the buses.
+    std::vector<std::string> bus_names() const {
+        std::vector<std::string> result;
+        for (const AudioBus* bus : buses_) result.push_back(bus->name);
+        return result;
+    }
+
+    float master_volume() const { return master_volume_; }
+    void set_master_volume(float volume) { master_volume_ = volume; }
+
+    // The sources of a bus.
+    std::vector<AudioSource*> bus_sources(const std::string& name) const {
+        std::vector<AudioSource*> result;
+        for (AudioSource* source : sources_) {
+            if (source->bus == name) result.push_back(source);
+        }
+        return result;
+    }
+
+    // The volume of a source: its own volume, the volume of its bus and the
+    // volume of the master.
+    float effective_volume(const AudioSource& source) const {
+        float volume = source.volume * master_volume_;
+        const AudioBus* bus = find_bus(source.bus);
+        if (bus) {
+            volume *= bus->volume;
+            if (bus->muted) volume = 0.0f;
+        }
+        return volume;
+    }
+
+    // The pitch of a source: its own pitch and the pitch of its bus.
+    float effective_pitch(const AudioSource& source) const {
+        float pitch = source.pitch;
+        const AudioBus* bus = find_bus(source.bus);
+        if (bus) pitch *= bus->pitch;
+        return pitch;
+    }
+
+    // The bus plays the sources that are on it.
+    void bus_play(const AudioBus& bus, const std::string& sound = "") {
+        for (AudioSource* source : bus_sources(bus.name)) {
+            if (!sound.empty() && source->sound != sound) continue;
+            source->playing = true;
+            source->paused = false;
+            play_sound(source->sound, effective_volume(*source), effective_pitch(*source));
+        }
+    }
+
+    void bus_stop(const AudioBus& bus) {
+        for (AudioSource* source : bus_sources(bus.name)) {
+            source->playing = false;
+            source->paused = false;
+            stop_sound(source->sound);
+        }
+    }
+
+    void bus_pause(const AudioBus& bus) {
+        for (AudioSource* source : bus_sources(bus.name)) {
+            if (!source->playing) continue;
+            source->paused = true;
+            source->playing = false;
+            stop_sound(source->sound);
+        }
+    }
+
+    void bus_resume(const AudioBus& bus) {
+        for (AudioSource* source : bus_sources(bus.name)) {
+            if (!source->paused) continue;
+            source->paused = false;
+            source->playing = true;
+            play_sound(source->sound, effective_volume(*source), effective_pitch(*source));
+        }
+    }
+
+    // The volume of all the sources of the bus: they are set so that they
+    // are heard with the same volume.
+    void bus_set_volume_all(const AudioBus& bus, float volume) {
+        float factor = bus.volume * master_volume_;
+        if (factor <= 0.0f) factor = 1.0f;
+        for (AudioSource* source : bus_sources(bus.name)) {
+            source->volume = volume / factor;
+        }
     }
 
     // --- the events ----------------------------------------------------
@@ -592,6 +752,106 @@ public:
         return Vec3(world.x * 40.0f + 400.0f, 300.0f - world.y * 30.0f, 0.0f);
     }
 
+    // --- the 2D render -------------------------------------------------
+
+    // The start of the frame of the render.
+    void render_begin() {
+        draw_list_.clear();
+        printf("[render] begin\n");
+    }
+
+    // The end of the frame: the sprites are drawn in the order of their
+    // zIndex.
+    void render_end() {
+        std::stable_sort(draw_list_.begin(), draw_list_.end(),
+                         [](const Sprite2D* a, const Sprite2D* b) {
+                             return a->zIndex < b->zIndex;
+                         });
+        for (Sprite2D* sprite : draw_list_) {
+            if (!sprite->visible) continue;
+            printf("[render] sprite %s at (%.1f, %.1f) %.1fx%.1f z %d (%s)\n",
+                   sprite->texture.c_str(), sprite->x, sprite->y, sprite->width,
+                   sprite->height, sprite->zIndex, color_text(sprite->tint).c_str());
+        }
+        printf("[render] end\n");
+    }
+
+    // The colour of the screen is cleared.
+    void render_clear(const Color& color) {
+        printf("[render] clear (%s)\n", color_text(color).c_str());
+    }
+
+    // The area of the screen where the scene is drawn.
+    void render_set_viewport(float x, float y, float width, float height) {
+        viewport_ = Vec3(x, y, 0.0f);
+        viewport_size_ = Vec3(width, height, 0.0f);
+        printf("[render] viewport (%.1f, %.1f) %.1fx%.1f\n", x, y, width, height);
+    }
+
+    void render_draw_line(float x1, float y1, float x2, float y2, const Color& color) {
+        printf("[render] line (%.1f, %.1f) - (%.1f, %.1f) (%s)\n", x1, y1, x2, y2,
+               color_text(color).c_str());
+    }
+
+    void render_draw_rect(float x, float y, float width, float height, const Color& color,
+                          bool filled) {
+        printf("[render] rect (%.1f, %.1f) %.1fx%.1f %s (%s)\n", x, y, width, height,
+               filled ? "filled" : "empty", color_text(color).c_str());
+    }
+
+    void render_draw_circle(float x, float y, float radius, const Color& color, bool filled) {
+        printf("[render] circle (%.1f, %.1f) r %.1f %s (%s)\n", x, y, radius,
+               filled ? "filled" : "empty", color_text(color).c_str());
+    }
+
+    void render_draw_text(const std::string& text, float x, float y, float size,
+                          const Color& color) {
+        printf("[render] text %s at (%.1f, %.1f) size %.1f (%s)\n", text.c_str(), x, y, size,
+               color_text(color).c_str());
+    }
+
+    // The sprite waits in the list of the frame: the list is sorted by the
+    // zIndex when the frame ends.
+    void render_draw_sprite(Sprite2D* sprite) {
+        if (!sprite) return;
+        draw_list_.push_back(sprite);
+    }
+
+    // --- the camera of the 2D render -----------------------------------
+
+    // The camera follows its target: the entity or the sprite.
+    void update_camera(Camera2D& camera) {
+        if (camera.entity) {
+            camera.x = camera.entity->position.x;
+            camera.y = camera.entity->position.y;
+        } else if (camera.sprite) {
+            camera.x = camera.sprite->x;
+            camera.y = camera.sprite->y;
+        }
+    }
+
+    // The point of the world on the screen of the camera. The centre of the
+    // screen is (400, 300).
+    Vec3 camera_world_to_screen(const Camera2D& camera, float x, float y) const {
+        float zoom = camera.zoom != 0.0f ? camera.zoom : 1.0f;
+        float angle = camera.rotation * 0.0174533f;
+        float dx = x - camera.x;
+        float dy = y - camera.y;
+        float rx = dx * std::cos(angle) - dy * std::sin(angle);
+        float ry = dx * std::sin(angle) + dy * std::cos(angle);
+        return Vec3(rx * zoom + 400.0f, 300.0f - ry * zoom, 0.0f);
+    }
+
+    // The point of the screen in the world of the camera.
+    Vec3 camera_screen_to_world(const Camera2D& camera, float x, float y) const {
+        float zoom = camera.zoom != 0.0f ? camera.zoom : 1.0f;
+        float angle = -camera.rotation * 0.0174533f;
+        float rx = (x - 400.0f) / zoom;
+        float ry = (300.0f - y) / zoom;
+        return Vec3(camera.x + rx * std::cos(angle) - ry * std::sin(angle),
+                    camera.y + rx * std::sin(angle) + ry * std::cos(angle), 0.0f);
+    }
+
     // --- the interface ------------------------------------------------
 
     // The mouse is over the widget?
@@ -606,7 +866,7 @@ public:
     std::vector<Rigidbody>   rigidbodies_;
     std::vector<Collider>    colliders_;
     std::vector<Trigger>     triggers_;
-    std::vector<AudioSource> sources_;
+    std::vector<AudioSource*> sources_;
     std::vector<Camera>      cameras_;
     std::vector<Light>       lights_;
     std::vector<Label>       labels_;
@@ -617,6 +877,11 @@ public:
     std::vector<Shader>      shaders_;
     std::vector<Material>    materials_;
     std::vector<Timer>       timers_;
+    std::vector<Sprite2D*>   sprites_;
+    std::vector<Camera2D*>   cameras2d_;
+    std::vector<Texture*>    textures_;
+    std::vector<AudioBus*>   buses_;
+    std::vector<Sprite2D*>   draw_list_;
     std::map<std::string, Sound> sounds_;
     std::map<std::string, std::vector<std::string>> handlers_;
 
@@ -632,6 +897,9 @@ public:
     float       gravity_ = 9.81f;
     float       delta_time_ = 0.016f;
     float       time_scale_ = 1.0f;
+    float       master_volume_ = 1.0f;
+    Vec3        viewport_;
+    Vec3        viewport_size_;
     double      time_ = 0.0;
     int         frame_ = 0;
     int         timer_id_ = 0;

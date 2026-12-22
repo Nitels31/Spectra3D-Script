@@ -31,6 +31,10 @@ static SpsHostClass* g_label_class = nullptr;
 static SpsHostClass* g_button_class = nullptr;
 static SpsHostClass* g_vec3_class = nullptr;
 static SpsHostClass* g_color_class = nullptr;
+static SpsHostClass* g_sprite2d_class = nullptr;
+static SpsHostClass* g_camera2d_class = nullptr;
+static SpsHostClass* g_texture_class = nullptr;
+static SpsHostClass* g_audio_bus_class = nullptr;
 
 
 static engine::Entity* to_entity(SpsValue value) {
@@ -644,8 +648,9 @@ static SpsValue audio_source_constructor(SpsContext* context, int argc, const Sp
     (void)argc;
     (void)args;
     (void)user;
-    g_engine.sources_.push_back(engine::AudioSource());
-    return sps_host_class_new_object(g_audio_source_class, &g_engine.sources_.back());
+    engine::AudioSource* source = new engine::AudioSource();
+    g_engine.sources_.push_back(source);
+    return sps_host_class_new_object(g_audio_source_class, source);
 }
 
 static SpsValue audio_source_get_sound(SpsContext* context, SpsValue object, void* user) {
@@ -704,6 +709,20 @@ static void audio_source_set_loop(SpsContext* context, SpsValue object, SpsValue
     if (source) source->loop = sps_value_to_bool(value);
 }
 
+static SpsValue audio_source_get_bus(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioSource* source = (engine::AudioSource*)sps_value_to_userdata(object);
+    return sps_string(source ? source->bus.c_str() : "");
+}
+
+static void audio_source_set_bus(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioSource* source = (engine::AudioSource*)sps_value_to_userdata(object);
+    if (source) source->bus = text_of(value);
+}
+
 static SpsValue audio_source_play(SpsContext* context, int argc, const SpsValue* args, void* user) {
     (void)context;
     (void)argc;
@@ -711,7 +730,9 @@ static SpsValue audio_source_play(SpsContext* context, int argc, const SpsValue*
     engine::AudioSource* source = (engine::AudioSource*)sps_value_to_userdata(args[0]);
     if (!source) return sps_nil();
     source->playing = true;
-    g_engine.play_sound(source->sound, source->volume, source->pitch);
+    source->paused = false;
+    g_engine.play_sound(source->sound, g_engine.effective_volume(*source),
+                        g_engine.effective_pitch(*source));
     return sps_nil();
 }
 
@@ -722,7 +743,33 @@ static SpsValue audio_source_stop(SpsContext* context, int argc, const SpsValue*
     engine::AudioSource* source = (engine::AudioSource*)sps_value_to_userdata(args[0]);
     if (!source) return sps_nil();
     source->playing = false;
+    source->paused = false;
     g_engine.stop_sound(source->sound);
+    return sps_nil();
+}
+
+static SpsValue audio_source_pause(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)user;
+    engine::AudioSource* source = (engine::AudioSource*)sps_value_to_userdata(args[0]);
+    if (!source || !source->playing) return sps_nil();
+    source->playing = false;
+    source->paused = true;
+    g_engine.stop_sound(source->sound);
+    return sps_nil();
+}
+
+static SpsValue audio_source_resume(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)user;
+    engine::AudioSource* source = (engine::AudioSource*)sps_value_to_userdata(args[0]);
+    if (!source || !source->paused) return sps_nil();
+    source->playing = true;
+    source->paused = false;
+    g_engine.play_sound(source->sound, g_engine.effective_volume(*source),
+                        g_engine.effective_pitch(*source));
     return sps_nil();
 }
 
@@ -732,6 +779,140 @@ static SpsValue audio_source_is_playing(SpsContext* context, int argc, const Sps
     (void)user;
     engine::AudioSource* source = (engine::AudioSource*)sps_value_to_userdata(args[0]);
     return sps_bool(source ? source->playing : false);
+}
+
+// ------------------------------------------------------------------
+// the AudioBus class
+// ------------------------------------------------------------------
+
+static engine::AudioBus* to_audio_bus(SpsValue value) {
+    return (engine::AudioBus*)sps_value_to_userdata(value);
+}
+
+static SpsValue audio_bus_constructor(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)user;
+    const std::string name = argc > 0 ? text_of(args[0]) : "bus";
+    return sps_host_class_new_object(g_audio_bus_class, g_engine.create_bus(name));
+}
+
+static SpsValue audio_bus_get_name(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(object);
+    return sps_string(bus ? bus->name.c_str() : "");
+}
+
+static SpsValue audio_bus_get_volume(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(object);
+    return sps_float(bus ? bus->volume : 0.0);
+}
+
+static void audio_bus_set_volume(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(object);
+    if (bus) bus->volume = (float)sps_value_to_float(value);
+}
+
+static SpsValue audio_bus_get_muted(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(object);
+    return sps_bool(bus ? bus->muted : false);
+}
+
+static void audio_bus_set_muted(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(object);
+    if (bus) bus->muted = sps_value_to_bool(value);
+}
+
+static SpsValue audio_bus_get_pitch(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(object);
+    return sps_float(bus ? bus->pitch : 0.0);
+}
+
+static void audio_bus_set_pitch(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(object);
+    if (bus) bus->pitch = (float)sps_value_to_float(value);
+}
+
+static SpsValue audio_bus_set_volume(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(args[0]);
+    if (!bus || argc < 2) return sps_nil();
+    bus->volume = (float)sps_value_to_float(args[1]);
+    return sps_nil();
+}
+
+static SpsValue audio_bus_set_muted(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(args[0]);
+    if (!bus || argc < 2) return sps_nil();
+    bus->muted = sps_value_to_bool(args[1]);
+    return sps_nil();
+}
+
+// The volume of all the sources of the bus.
+static SpsValue audio_bus_set_volume_all(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(args[0]);
+    if (!bus || argc < 2) return sps_nil();
+    g_engine.bus_set_volume_all(*bus, (float)sps_value_to_float(args[1]));
+    return sps_nil();
+}
+
+// The bus plays the sources that are on it.
+static SpsValue audio_bus_play(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(args[0]);
+    if (!bus) return sps_nil();
+    const std::string sound = argc > 1 ? text_of(args[1]) : "";
+    g_engine.bus_play(*bus, sound);
+    return sps_nil();
+}
+
+static SpsValue audio_bus_stop(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(args[0]);
+    if (!bus) return sps_nil();
+    g_engine.bus_stop(*bus);
+    return sps_nil();
+}
+
+static SpsValue audio_bus_pause(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(args[0]);
+    if (!bus) return sps_nil();
+    g_engine.bus_pause(*bus);
+    return sps_nil();
+}
+
+static SpsValue audio_bus_resume(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)user;
+    engine::AudioBus* bus = to_audio_bus(args[0]);
+    if (!bus) return sps_nil();
+    g_engine.bus_resume(*bus);
+    return sps_nil();
 }
 
 // ------------------------------------------------------------------
@@ -933,6 +1114,410 @@ static void color_set_a(SpsContext* context, SpsValue object, SpsValue value, vo
     (void)user;
     engine::Color* color = (engine::Color*)sps_value_to_userdata(object);
     if (color) color->a = (float)sps_value_to_float(value);
+}
+
+// ------------------------------------------------------------------
+// the Sprite2D, the Camera2D and the Texture classes
+// ------------------------------------------------------------------
+
+static engine::Sprite2D* to_sprite2d(SpsValue value) {
+    return (engine::Sprite2D*)sps_value_to_userdata(value);
+}
+
+static engine::Camera2D* to_camera2d(SpsValue value) {
+    return (engine::Camera2D*)sps_value_to_userdata(value);
+}
+
+static engine::Texture* to_texture(SpsValue value) {
+    return (engine::Texture*)sps_value_to_userdata(value);
+}
+
+static SpsValue sprite2d_constructor(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)args;
+    (void)user;
+    engine::Sprite2D* sprite = new engine::Sprite2D();
+    g_engine.sprites_.push_back(sprite);
+    return sps_host_class_new_object(g_sprite2d_class, sprite);
+}
+
+static SpsValue sprite2d_get_x(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return sps_float(sprite ? sprite->x : 0.0);
+}
+
+static void sprite2d_set_x(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->x = (float)sps_value_to_float(value);
+}
+
+static SpsValue sprite2d_get_y(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return sps_float(sprite ? sprite->y : 0.0);
+}
+
+static void sprite2d_set_y(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->y = (float)sps_value_to_float(value);
+}
+
+static SpsValue sprite2d_get_width(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return sps_float(sprite ? sprite->width : 0.0);
+}
+
+static void sprite2d_set_width(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->width = (float)sps_value_to_float(value);
+}
+
+static SpsValue sprite2d_get_height(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return sps_float(sprite ? sprite->height : 0.0);
+}
+
+static void sprite2d_set_height(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->height = (float)sps_value_to_float(value);
+}
+
+static SpsValue sprite2d_get_rotation(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return sps_float(sprite ? sprite->rotation : 0.0);
+}
+
+static void sprite2d_set_rotation(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->rotation = (float)sps_value_to_float(value);
+}
+
+static SpsValue sprite2d_get_visible(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return sps_bool(sprite ? sprite->visible : false);
+}
+
+static void sprite2d_set_visible(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->visible = sps_value_to_bool(value);
+}
+
+static SpsValue sprite2d_get_z_index(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return sps_int(sprite ? sprite->zIndex : 0);
+}
+
+static void sprite2d_set_z_index(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->zIndex = (int)sps_value_to_int(value);
+}
+
+static SpsValue sprite2d_get_texture(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return sps_string(sprite ? sprite->texture.c_str() : "");
+}
+
+static void sprite2d_set_texture(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->texture = text_of(value);
+}
+
+static SpsValue sprite2d_get_tint(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return make_color(sprite ? sprite->tint : engine::Color());
+}
+
+static void sprite2d_set_tint(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->tint = to_color(value);
+}
+
+static SpsValue sprite2d_get_flip_x(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return sps_bool(sprite ? sprite->flipX : false);
+}
+
+static void sprite2d_set_flip_x(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->flipX = sps_value_to_bool(value);
+}
+
+static SpsValue sprite2d_get_flip_y(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    return sps_bool(sprite ? sprite->flipY : false);
+}
+
+static void sprite2d_set_flip_y(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(object);
+    if (sprite) sprite->flipY = sps_value_to_bool(value);
+}
+
+static SpsValue sprite2d_draw(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(args[0]);
+    if (!sprite) return sps_nil();
+    printf("[render] draw sprite %s at (%.1f, %.1f) %.1fx%.1f z %d (%s)\n", sprite->texture.c_str(),
+           sprite->x, sprite->y, sprite->width, sprite->height, sprite->zIndex,
+           engine::color_text(sprite->tint).c_str());
+    return sps_nil();
+}
+
+static SpsValue sprite2d_set_texture(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(args[0]);
+    if (!sprite || argc < 2) return sps_nil();
+    sprite->texture = text_of(args[1]);
+    return sps_nil();
+}
+
+static SpsValue sprite2d_set_position(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(args[0]);
+    if (!sprite || argc < 3) return sps_nil();
+    sprite->x = (float)sps_value_to_float(args[1]);
+    sprite->y = (float)sps_value_to_float(args[2]);
+    return sps_nil();
+}
+
+static SpsValue sprite2d_set_size(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(args[0]);
+    if (!sprite || argc < 3) return sps_nil();
+    sprite->width = (float)sps_value_to_float(args[1]);
+    sprite->height = (float)sps_value_to_float(args[2]);
+    return sps_nil();
+}
+
+static SpsValue sprite2d_set_color(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(args[0]);
+    if (!sprite || argc < 2) return sps_nil();
+    sprite->tint = to_color(args[1]);
+    return sps_nil();
+}
+
+static SpsValue sprite2d_is_visible(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)user;
+    engine::Sprite2D* sprite = to_sprite2d(args[0]);
+    return sps_bool(sprite ? sprite->visible : false);
+}
+
+static SpsValue camera2d_constructor(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)args;
+    (void)user;
+    engine::Camera2D* camera = new engine::Camera2D();
+    g_engine.cameras2d_.push_back(camera);
+    return sps_host_class_new_object(g_camera2d_class, camera);
+}
+
+static SpsValue camera2d_get_x(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(object);
+    return sps_float(camera ? camera->x : 0.0);
+}
+
+static void camera2d_set_x(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(object);
+    if (camera) camera->x = (float)sps_value_to_float(value);
+}
+
+static SpsValue camera2d_get_y(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(object);
+    return sps_float(camera ? camera->y : 0.0);
+}
+
+static void camera2d_set_y(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(object);
+    if (camera) camera->y = (float)sps_value_to_float(value);
+}
+
+static SpsValue camera2d_get_zoom(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(object);
+    return sps_float(camera ? camera->zoom : 0.0);
+}
+
+static void camera2d_set_zoom(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(object);
+    if (camera) camera->zoom = (float)sps_value_to_float(value);
+}
+
+static SpsValue camera2d_get_rotation(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(object);
+    return sps_float(camera ? camera->rotation : 0.0);
+}
+
+static void camera2d_set_rotation(SpsContext* context, SpsValue object, SpsValue value, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(object);
+    if (camera) camera->rotation = (float)sps_value_to_float(value);
+}
+
+// The camera follows an entity or a sprite.
+static SpsValue camera2d_follow(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(args[0]);
+    if (!camera || argc < 2) return sps_nil();
+    camera->entity = nullptr;
+    camera->sprite = nullptr;
+    if (sps_value_to_host_class(args[1]) == g_entity_class) {
+        camera->entity = to_entity(args[1]);
+    } else if (sps_value_to_host_class(args[1]) == g_sprite2d_class) {
+        camera->sprite = to_sprite2d(args[1]);
+    }
+    g_engine.update_camera(*camera);
+    return sps_nil();
+}
+
+// The camera looks at the point of the world.
+static SpsValue camera2d_look_at(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(args[0]);
+    if (!camera || argc < 3) return sps_nil();
+    camera->entity = nullptr;
+    camera->sprite = nullptr;
+    camera->x = (float)sps_value_to_float(args[1]);
+    camera->y = (float)sps_value_to_float(args[2]);
+    return sps_nil();
+}
+
+// The camera returns to the start.
+static SpsValue camera2d_reset(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(args[0]);
+    if (!camera) return sps_nil();
+    camera->entity = nullptr;
+    camera->sprite = nullptr;
+    camera->x = 0.0f;
+    camera->y = 0.0f;
+    camera->zoom = 1.0f;
+    camera->rotation = 0.0f;
+    return sps_nil();
+}
+
+static SpsValue camera2d_world_to_screen(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(args[0]);
+    if (!camera) return sps_nil();
+    float x = argc > 1 ? (float)sps_value_to_float(args[1]) : 0.0f;
+    float y = argc > 2 ? (float)sps_value_to_float(args[2]) : 0.0f;
+    g_engine.update_camera(*camera);
+    return make_vec3(g_engine.camera_world_to_screen(*camera, x, y));
+}
+
+static SpsValue camera2d_screen_to_world(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::Camera2D* camera = to_camera2d(args[0]);
+    if (!camera) return sps_nil();
+    float x = argc > 1 ? (float)sps_value_to_float(args[1]) : 0.0f;
+    float y = argc > 2 ? (float)sps_value_to_float(args[2]) : 0.0f;
+    g_engine.update_camera(*camera);
+    return make_vec3(g_engine.camera_screen_to_world(*camera, x, y));
+}
+
+static SpsValue texture_constructor(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    engine::Texture* texture = new engine::Texture();
+    if (argc > 0) texture->name = text_of(args[0]);
+    if (argc > 1) texture->width = (int)sps_value_to_int(args[1]);
+    if (argc > 2) texture->height = (int)sps_value_to_int(args[2]);
+    g_engine.textures_.push_back(texture);
+    return sps_host_class_new_object(g_texture_class, texture);
+}
+
+static SpsValue texture_get_name(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Texture* texture = to_texture(object);
+    return sps_string(texture ? texture->name.c_str() : "");
+}
+
+static SpsValue texture_get_width(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Texture* texture = to_texture(object);
+    return sps_int(texture ? texture->width : 0);
+}
+
+static SpsValue texture_get_height(SpsContext* context, SpsValue object, void* user) {
+    (void)context;
+    (void)user;
+    engine::Texture* texture = to_texture(object);
+    return sps_int(texture ? texture->height : 0);
 }
 
 // ------------------------------------------------------------------
@@ -1158,6 +1743,8 @@ static SpsValue native_load_texture(SpsContext* context, int argc, const SpsValu
     (void)user;
     if (argc < 1) return sps_string("");
     printf("[assets] the texture %s is loaded\n", sps_value_to_text(context, args[0]));
+    // with the size of the texture it returns the object of the texture
+    if (argc > 2) return texture_constructor(context, argc, args, user);
     return sps_string(sps_value_to_text(context, args[0]));
 }
 
@@ -1177,6 +1764,168 @@ static SpsValue native_show_message(SpsContext* context, int argc, const SpsValu
     if (argc < 1) return sps_nil();
     printf("[ui] %s\n", sps_value_to_text(context, args[0]));
     return sps_nil();
+}
+
+// ------------------------------------------------------------------
+// the 2D render
+// ------------------------------------------------------------------
+
+static SpsValue native_render_begin(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)args;
+    (void)user;
+    g_engine.render_begin();
+    return sps_nil();
+}
+
+static SpsValue native_render_end(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)args;
+    (void)user;
+    g_engine.render_end();
+    return sps_nil();
+}
+
+static SpsValue native_render_clear(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)args;
+    (void)user;
+    if (argc < 1) return sps_nil();
+    g_engine.render_clear(to_color(args[0]));
+    return sps_nil();
+}
+
+static SpsValue native_render_draw_sprite(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)user;
+    if (argc < 1) return sps_nil();
+    g_engine.render_draw_sprite(to_sprite2d(args[0]));
+    return sps_nil();
+}
+
+static SpsValue native_render_draw_text(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    if (argc < 5) return sps_nil();
+    const std::string text = text_of(args[0]);
+    float x = (float)sps_value_to_float(args[1]);
+    float y = (float)sps_value_to_float(args[2]);
+    float size = (float)sps_value_to_float(args[3]);
+    g_engine.render_draw_text(text, x, y, size, to_color(args[4]));
+    return sps_nil();
+}
+
+static SpsValue native_render_set_viewport(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    if (argc < 4) return sps_nil();
+    g_engine.render_set_viewport((float)sps_value_to_float(args[0]),
+                                  (float)sps_value_to_float(args[1]),
+                                  (float)sps_value_to_float(args[2]),
+                                  (float)sps_value_to_float(args[3]));
+    return sps_nil();
+}
+
+static SpsValue native_render_draw_line(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    if (argc < 5) return sps_nil();
+    g_engine.render_draw_line((float)sps_value_to_float(args[0]), (float)sps_value_to_float(args[1]),
+                               (float)sps_value_to_float(args[2]), (float)sps_value_to_float(args[3]),
+                               to_color(args[4]));
+    return sps_nil();
+}
+
+static SpsValue native_render_draw_rect(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    if (argc < 6) return sps_nil();
+    g_engine.render_draw_rect((float)sps_value_to_float(args[0]), (float)sps_value_to_float(args[1]),
+                              (float)sps_value_to_float(args[2]), (float)sps_value_to_float(args[3]),
+                              to_color(args[4]), sps_value_to_bool(args[5]));
+    return sps_nil();
+}
+
+static SpsValue native_render_draw_circle(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    if (argc < 5) return sps_nil();
+    g_engine.render_draw_circle((float)sps_value_to_float(args[0]), (float)sps_value_to_float(args[1]),
+                                 (float)sps_value_to_float(args[2]), to_color(args[3]),
+                                 sps_value_to_bool(args[4]));
+    return sps_nil();
+}
+
+// ------------------------------------------------------------------
+// the buses of the audio
+// ------------------------------------------------------------------
+
+static SpsValue native_create_bus(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    if (argc < 1) return sps_nil();
+    return sps_host_class_new_object(g_audio_bus_class, g_engine.create_bus(text_of(args[0])));
+}
+
+static SpsValue native_get_bus(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    if (argc < 1) return sps_nil();
+    engine::AudioBus* bus = g_engine.find_bus(text_of(args[0]));
+    if (!bus) return sps_nil();
+    return sps_host_class_new_object(g_audio_bus_class, bus);
+}
+
+static SpsValue native_set_master_volume(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    if (argc < 1) return sps_nil();
+    g_engine.set_master_volume((float)sps_value_to_float(args[0]));
+    return sps_nil();
+}
+
+static SpsValue native_get_master_volume(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)argc;
+    (void)args;
+    (void)user;
+    return sps_float(g_engine.master_volume());
+}
+
+static SpsValue native_set_bus_volume(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    if (argc < 2) return sps_nil();
+    engine::AudioBus* bus = g_engine.find_bus(text_of(args[0]));
+    if (!bus) return sps_nil();
+    bus->volume = (float)sps_value_to_float(args[1]);
+    return sps_nil();
+}
+
+static SpsValue native_mute_bus(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)context;
+    (void)user;
+    if (argc < 2) return sps_nil();
+    engine::AudioBus* bus = g_engine.find_bus(text_of(args[0]));
+    if (!bus) return sps_nil();
+    bus->muted = sps_value_to_bool(args[1]);
+    return sps_nil();
+}
+
+// The names of the buses.
+static SpsValue native_list_buses(SpsContext* context, int argc, const SpsValue* args, void* user) {
+    (void)argc;
+    (void)args;
+    (void)user;
+    SpsValue result = sps_value_list(context, 0, nullptr);
+    for (const std::string& name : g_engine.bus_names()) {
+        sps_value_list_append(context, result, sps_string(name.c_str()));
+    }
+    return result;
 }
 
 // ------------------------------------------------------------------
@@ -2337,6 +3086,8 @@ int main(int argc, char** argv) {
     sps_host_class_constructor(g_audio_source_class, audio_source_constructor, NULL);
     sps_host_class_method(g_audio_source_class, "play", audio_source_play, NULL);
     sps_host_class_method(g_audio_source_class, "stop", audio_source_stop, NULL);
+    sps_host_class_method(g_audio_source_class, "pause", audio_source_pause, NULL);
+    sps_host_class_method(g_audio_source_class, "resume", audio_source_resume, NULL);
     sps_host_class_method(g_audio_source_class, "isPlaying", audio_source_is_playing, NULL);
     sps_host_class_property(g_audio_source_class, "sound", audio_source_get_sound,
                              audio_source_set_sound, NULL);
@@ -2346,6 +3097,72 @@ int main(int argc, char** argv) {
                              audio_source_set_pitch, NULL);
     sps_host_class_property(g_audio_source_class, "loop", audio_source_get_loop,
                              audio_source_set_loop, NULL);
+    sps_host_class_property(g_audio_source_class, "bus", audio_source_get_bus,
+                             audio_source_set_bus, NULL);
+
+    g_audio_bus_class = sps_host_class_new(g_context, "AudioBus");
+    sps_host_class_constructor(g_audio_bus_class, audio_bus_constructor, NULL);
+    sps_host_class_method(g_audio_bus_class, "setVolume", audio_bus_set_volume, NULL);
+    sps_host_class_method(g_audio_bus_class, "setMuted", audio_bus_set_muted, NULL);
+    sps_host_class_method(g_audio_bus_class, "setVolumeAll", audio_bus_set_volume_all, NULL);
+    sps_host_class_method(g_audio_bus_class, "play", audio_bus_play, NULL);
+    sps_host_class_method(g_audio_bus_class, "stop", audio_bus_stop, NULL);
+    sps_host_class_method(g_audio_bus_class, "pause", audio_bus_pause, NULL);
+    sps_host_class_method(g_audio_bus_class, "resume", audio_bus_resume, NULL);
+    sps_host_class_property(g_audio_bus_class, "name", audio_bus_get_name, NULL, NULL);
+    sps_host_class_property(g_audio_bus_class, "volume", audio_bus_get_volume,
+                             audio_bus_set_volume, NULL);
+    sps_host_class_property(g_audio_bus_class, "muted", audio_bus_get_muted,
+                             audio_bus_set_muted, NULL);
+    sps_host_class_property(g_audio_bus_class, "pitch", audio_bus_get_pitch,
+                             audio_bus_set_pitch, NULL);
+
+    g_sprite2d_class = sps_host_class_new(g_context, "Sprite2D");
+    sps_host_class_constructor(g_sprite2d_class, sprite2d_constructor, NULL);
+    sps_host_class_method(g_sprite2d_class, "draw", sprite2d_draw, NULL);
+    sps_host_class_method(g_sprite2d_class, "setTexture", sprite2d_set_texture, NULL);
+    sps_host_class_method(g_sprite2d_class, "setPosition", sprite2d_set_position, NULL);
+    sps_host_class_method(g_sprite2d_class, "setSize", sprite2d_set_size, NULL);
+    sps_host_class_method(g_sprite2d_class, "setColor", sprite2d_set_color, NULL);
+    sps_host_class_method(g_sprite2d_class, "isVisible", sprite2d_is_visible, NULL);
+    sps_host_class_property(g_sprite2d_class, "x", sprite2d_get_x, sprite2d_set_x, NULL);
+    sps_host_class_property(g_sprite2d_class, "y", sprite2d_get_y, sprite2d_set_y, NULL);
+    sps_host_class_property(g_sprite2d_class, "width", sprite2d_get_width,
+                             sprite2d_set_width, NULL);
+    sps_host_class_property(g_sprite2d_class, "height", sprite2d_get_height,
+                             sprite2d_set_height, NULL);
+    sps_host_class_property(g_sprite2d_class, "rotation", sprite2d_get_rotation,
+                             sprite2d_set_rotation, NULL);
+    sps_host_class_property(g_sprite2d_class, "visible", sprite2d_get_visible,
+                             sprite2d_set_visible, NULL);
+    sps_host_class_property(g_sprite2d_class, "zIndex", sprite2d_get_z_index,
+                             sprite2d_set_z_index, NULL);
+    sps_host_class_property(g_sprite2d_class, "texture", sprite2d_get_texture,
+                             sprite2d_set_texture, NULL);
+    sps_host_class_property(g_sprite2d_class, "tint", sprite2d_get_tint, sprite2d_set_tint, NULL);
+    sps_host_class_property(g_sprite2d_class, "flipX", sprite2d_get_flip_x,
+                             sprite2d_set_flip_x, NULL);
+    sps_host_class_property(g_sprite2d_class, "flipY", sprite2d_get_flip_y,
+                             sprite2d_set_flip_y, NULL);
+
+    g_camera2d_class = sps_host_class_new(g_context, "Camera2D");
+    sps_host_class_constructor(g_camera2d_class, camera2d_constructor, NULL);
+    sps_host_class_method(g_camera2d_class, "follow", camera2d_follow, NULL);
+    sps_host_class_method(g_camera2d_class, "lookAt", camera2d_look_at, NULL);
+    sps_host_class_method(g_camera2d_class, "reset", camera2d_reset, NULL);
+    sps_host_class_method(g_camera2d_class, "worldToScreen", camera2d_world_to_screen, NULL);
+    sps_host_class_method(g_camera2d_class, "screenToWorld", camera2d_screen_to_world, NULL);
+    sps_host_class_property(g_camera2d_class, "x", camera2d_get_x, camera2d_set_x, NULL);
+    sps_host_class_property(g_camera2d_class, "y", camera2d_get_y, camera2d_set_y, NULL);
+    sps_host_class_property(g_camera2d_class, "zoom", camera2d_get_zoom, camera2d_set_zoom, NULL);
+    sps_host_class_property(g_camera2d_class, "rotation", camera2d_get_rotation,
+                             camera2d_set_rotation, NULL);
+
+    g_texture_class = sps_host_class_new(g_context, "Texture");
+    sps_host_class_constructor(g_texture_class, texture_constructor, NULL);
+    sps_host_class_property(g_texture_class, "name", texture_get_name, NULL, NULL);
+    sps_host_class_property(g_texture_class, "width", texture_get_width, NULL, NULL);
+    sps_host_class_property(g_texture_class, "height", texture_get_height, NULL, NULL);
 
     g_panel_class = sps_host_class_new(g_context, "Panel");
     sps_host_class_constructor(g_panel_class, panel_constructor, NULL);
@@ -2443,6 +3260,26 @@ int main(int argc, char** argv) {
     sps_register_function(g_context, "loadTexture", native_load_texture, NULL);
     sps_register_function(g_context, "loadModel", native_load_model, NULL);
     sps_register_function(g_context, "showMessage", native_show_message, NULL);
+
+    // the 2D render
+    sps_register_function(g_context, "renderBegin", native_render_begin, NULL);
+    sps_register_function(g_context, "renderEnd", native_render_end, NULL);
+    sps_register_function(g_context, "renderClear", native_render_clear, NULL);
+    sps_register_function(g_context, "renderDrawSprite", native_render_draw_sprite, NULL);
+    sps_register_function(g_context, "renderDrawText", native_render_draw_text, NULL);
+    sps_register_function(g_context, "renderSetViewport", native_render_set_viewport, NULL);
+    sps_register_function(g_context, "renderDrawLine", native_render_draw_line, NULL);
+    sps_register_function(g_context, "renderDrawRect", native_render_draw_rect, NULL);
+    sps_register_function(g_context, "renderDrawCircle", native_render_draw_circle, NULL);
+
+    // the buses of the audio
+    sps_register_function(g_context, "createBus", native_create_bus, NULL);
+    sps_register_function(g_context, "getBus", native_get_bus, NULL);
+    sps_register_function(g_context, "setMasterVolume", native_set_master_volume, NULL);
+    sps_register_function(g_context, "getMasterVolume", native_get_master_volume, NULL);
+    sps_register_function(g_context, "setBusVolume", native_set_bus_volume, NULL);
+    sps_register_function(g_context, "muteBus", native_mute_bus, NULL);
+    sps_register_function(g_context, "listBuses", native_list_buses, NULL);
 
     // the events, the timers and the physics
     sps_register_function(g_context, "on", native_on, NULL);

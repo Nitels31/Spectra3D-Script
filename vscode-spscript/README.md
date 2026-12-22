@@ -1,38 +1,39 @@
 # Spectra3D Script for VS Code
 
-Нове розширення для мови **Spectra3D Script** (розширення `.sps`) з повністю переробленою підсвіткою синтаксису і чистою модульною архітектурою.
+VS Code extension for the **Spectra3D Script** language (`.sps` files) with fully redesigned syntax highlighting and a clean modular architecture.
 
-## Можливості
+## Features
 
-* **Підсвітка синтаксису**: ключові слова, типи, рядки, f-рядки, багаторядкові рядки `"""..."""`, коментарі, числа, вбудовані функції, методи, engine API, класи двигуна, оператори та пунктуація;
-* **Помилки компіляції** у панелі Problems (з рядком і колонкою);
-* **Автопідказки** ключових слів, типів, вбудованих функцій і класів двигуна;
-* **Запуск файлу** у вбудованому терміналі (`F5` / `Ctrl+F5`);
-* **Компіляція без запуску** (`Ctrl+B`);
-* **Перевірка файлу** без запуску (`SPScript: Check File`);
-* **Автоперевірка при збереженні** файла.
+* **Syntax highlighting** — keywords, types, strings, f-strings, multi-line strings `"""..."""`, comments, numbers, built-in functions, methods, engine API, engine classes, operators and punctuation;
+* **Compilation errors** in the Problems panel (with line and column);
+* **Autocompletion** for keywords, types, built-in functions and engine classes;
+* **Run file** in the integrated terminal (`F5` / `Ctrl+F5`);
+* **Compile without running** (`Ctrl+B`);
+* **Check file** without running (`SPScript: Check File`);
+* **Auto-check on save**;
+* **Portable compiler discovery** — the compiler is located from the active file's directory upwards (`build/bin/spsc.exe`, `bin/spsc.exe`, `out/sdk/bin/spsc.exe`), then in the workspace folders, then on `PATH`. Works when the `.sps` file lives in a different project than the compiler.
 
-## Встановлення
+## Installation
 
-1. Скопіюйте папку `vscode-spscript` у каталог розширень VS Code:
+1. Copy the `vscode-spscript` folder to the VS Code extensions directory:
 
    ```
-   %USERPROFILE%\.vscode\extensions\spscript-vscode-2.0.0
+   %USERPROFILE%\.vscode\extensions\spectra3d.spscript-0.1.0
    ```
 
-2. Перезапустіть VS Code (або `Developer: Reload Window`).
+2. Restart VS Code (or run `Developer: Reload Window`).
 
-## Налаштування
+## Settings
 
-| Параметр                   | Тип    | За замовчуванням | Опис                                                    |
-|----------------------------|--------|------------------|---------------------------------------------------------|
-| `spscript.compilerPath`    | string | `""`             | Шлях до `spsc`. Якщо порожньо — шукається `bin/spsc.exe` у робочій теці, потім `spsc` у `PATH` |
-| `spscript.outputDirectory` | string | `"out"`          | Тека для `.spc`                                         |
-| `spscript.runArguments`    | string | `""`             | Додаткові аргументи компілятора при запуску             |
-| `spscript.enableDiagnostics`| boolean | `true`         | Показувати помилки та попередження у Problems           |
-| `spscript.checkOnSave`     | boolean | `true`          | Автоперевірка файла при збереженні                      |
+| Setting                  | Type    | Default | Description                                                    |
+|--------------------------|---------|---------|----------------------------------------------------------------|
+| `spscript.compilerPath`  | string  | `""`    | Path to `spsc`. When empty: active file directory upwards, workspace folders, then `PATH` |
+| `spscript.outputDirectory`| string | `"out"` | Directory for `.spc` files                                     |
+| `spscript.runArguments`  | string  | `""`    | Extra compiler arguments when running                          |
+| `spscript.enableDiagnostics`| boolean | `true` | Show errors and warnings in Problems                           |
+| `spscript.checkOnSave`   | boolean | `true`  | Auto-check file on save                                        |
 
-Приклад `settings.json`:
+Example `settings.json`:
 
 ```json
 {
@@ -41,29 +42,30 @@
 }
 ```
 
-## Команди
+## Commands
 
-| Команда                             | Дія                                          |
-|-------------------------------------|----------------------------------------------|
-| `SPScript: Run File`                | компілює та виконує поточний файл            |
-| `SPScript: Run File With Arguments…`| те саме, але з додатковими аргументами        |
-| `SPScript: Compile File (no run)`   | лише компілює у `.spc`                       |
-| `SPScript: Check File`              | показує помилки у Problems                   |
+| Command                                      | Action                                                  |
+|----------------------------------------------|---------------------------------------------------------|
+| `SPScript: Run File`                         | Compiles and runs the current file                      |
+| `SPScript: Run File With Arguments…`         | The same, but with extra arguments                      |
+| `SPScript: Compile File (no run)`            | Compiles only to `.spc`                                 |
+| `SPScript: Check File`                       | Shows errors in Problems                                |
+| `SPScript: Select Compiler...`               | Picks `spsc.exe` manually and saves it in the settings  |
 
-## Гарячі клавіші
+## Keyboard shortcuts
 
-| Клавіші     | Дія                   | Коли                          |
-|-------------|-----------------------|-------------------------------|
-| `F5`        | Запустити файл        | editorLangId == spscript      |
-| `Ctrl+F5`   | Запустити файл        | editorLangId == spscript      |
-| `Ctrl+B`    | Компілювати файл      | editorLangId == spscript      |
+| Keys       | Action            | When                          |
+|------------|-------------------|-------------------------------|
+| `F5`       | Run file          | editorLangId == spscript      |
+| `Ctrl+F5`  | Run file          | editorLangId == spscript      |
+| `Ctrl+B`   | Compile file      | editorLangId == spscript      |
 
-## Формат виводу компілятора
+## Compiler output format
 
-Компілятор друкує помилки у стандартному форматі:
+The compiler prints errors in the standard format:
 
 ```text
-файл.sps:12:5: error: unexpected token ';'
+file.sps:12:5: error: unexpected token ';'
 ```
 
-Помилки з'являються у панелі **Problems** (Ctrl+Shift+M) і підсвічуються в редакторі.
+Errors appear in the **Problems** panel (Ctrl+Shift+M) and are highlighted in the editor.

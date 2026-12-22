@@ -237,6 +237,8 @@ struct Trigger {
     std::string onEnter;   // the name of the function of the script
     std::string onExit;
     std::string onOverlap;
+    void*       onEnterCallback = nullptr; // a closure value (owned by the host glue)
+    void*       onExitCallback = nullptr;
 };
 
 struct AudioSource {
@@ -283,6 +285,7 @@ struct Panel {
     Color       color;
     std::string onHover;
     std::string onClick;
+    void*       onHoverCallback = nullptr;
 };
 
 // An image of the interface.
@@ -300,6 +303,7 @@ struct Button {
     Vec3        position;
     Color       color;
     std::string onClick;
+    void*       onClickCallback = nullptr;
     bool        enabled = true;
 };
 
@@ -390,6 +394,7 @@ struct RaycastHit {
 struct Timer {
     int         id = 0;
     std::string function;
+    void*       callback = nullptr; // a closure value when function is empty
     double      remaining = 0.0;
     double      interval = 0.0;
     bool        repeat = false;

@@ -72,6 +72,110 @@ static char* copy_name(Parser* parser, Token token) {
     return mem_strndup(parser->mem, token.start, (size_t)token.length);
 }
 
+static void parser_register_enum(Parser* parser, const char* name, int length) {
+    if (parser->enum_count == parser->enum_cap) {
+        int capacity = parser->enum_cap ? parser->enum_cap * 2 : 8;
+        char** names = (char**)mem_alloc(parser->mem, sizeof(char*) * (size_t)capacity);
+        int* lens = (int*)mem_alloc(parser->mem, sizeof(int) * (size_t)capacity);
+        for (int i = 0; i < parser->enum_count; i++) {
+            names[i] = parser->enum_names[i];
+            lens[i] = parser->enum_lens[i];
+        }
+        parser->enum_names = names;
+        parser->enum_lens = lens;
+        parser->enum_cap = capacity;
+    }
+    parser->enum_names[parser->enum_count] = mem_strndup(parser->mem, name, (size_t)length);
+    parser->enum_lens[parser->enum_count] = length;
+    parser->enum_count++;
+}
+
+static bool parser_is_enum(Parser* parser, const char* name, int length) {
+    for (int i = 0; i < parser->enum_count; i++) {
+        if (parser->enum_lens[i] == length && memcmp(parser->enum_names[i], name, (size_t)length) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True when the token stream from the current position (a ',') continues as
+// ", target (, target)* =" at nesting depth 0: a tuple assignment. Uses a
+// cloned lexer, so the real parser state is untouched.
+static bool scan_tuple_assign_ahead(Parser* parser) {
+    Lexer lx = parser->lexer;
+    Token t = parser->current;
+    int depth = 0;
+    for (int i = 0; i < 10000; i++) {
+        Token prev = t;
+        t = lexer_next(&lx);
+        // a newline at depth 0 ends the statement unless the previous token
+        // clearly continues it (a comma or an operator)
+        if (depth == 0 && t.line > prev.line &&
+            prev.type != TK_COMMA && prev.type != TK_EQ && prev.type != TK_PLUS &&
+            prev.type != TK_MINUS && prev.type != TK_STAR && prev.type != TK_SLASH &&
+            prev.type != TK_LPAREN && prev.type != TK_LBRACKET && prev.type != TK_LBRACE) {
+            return false;
+        }
+        switch (t.type) {
+            case TK_LPAREN: case TK_LBRACKET: case TK_LBRACE: depth++; break;
+            case TK_RPAREN: case TK_RBRACKET:
+                if (--depth < 0) return false;
+                break;
+            case TK_RBRACE:
+                if (depth == 0) return false;
+                depth--;
+                break;
+            case TK_EQ:
+                if (depth == 0) return true;
+                break;
+            case TK_SEMI: case TK_EOF:
+                return false;
+            default: break;
+        }
+    }
+    return false;
+}
+
+// True for "ident, ident, ... =" right at the current token (the start of a
+// "var a, b = ..." pattern declaration).
+static bool scan_pattern_decl_ahead(Parser* parser) {
+    Lexer lx = parser->lexer;
+    Token t = parser->current;
+    if (t.type != TK_IDENT) return false;
+    t = lexer_next(&lx);
+    if (t.type != TK_COMMA) return false;
+    for (;;) {
+        t = lexer_next(&lx);
+        if (t.type != TK_IDENT) return false;
+        t = lexer_next(&lx);
+        if (t.type == TK_COMMA) continue;
+        return t.type == TK_EQ;
+    }
+}
+
+// True when the current tokens form a lambda header: "x -> ...", "(x, y) -> ...".
+static bool scan_lambda_ahead(Parser* parser) {
+    Lexer lx = parser->lexer;
+    Token t = parser->current;
+    if (t.type == TK_IDENT) {
+        return lexer_next(&lx).type == TK_ARROW;
+    }
+    if (t.type != TK_LPAREN) return false;
+    int depth = 0;
+    for (int i = 0; i < 10000; i++) {
+        t = lexer_next(&lx);
+        if (t.type == TK_LPAREN) { depth++; continue; }
+        if (t.type == TK_RPAREN) {
+            if (--depth < 0) return lexer_next(&lx).type == TK_ARROW;
+            continue;
+        }
+        if (depth != 0) return false;
+        if (t.type != TK_IDENT && t.type != TK_COMMA) return false;
+    }
+    return false;
+}
+
 // The colon in front of a block is optional: "if x: { }" and "if x { }".
 static void expect_colon(Parser* parser) {
     if (check(parser, TK_COLON)) {
@@ -111,19 +215,155 @@ static Node* parse_unary(Parser* parser);
 static Node* parse_postfix(Parser* parser);
 static Node* parse_primary(Parser* parser);
 
+// Parses an assignment pattern: "[a, obj.x, [b, c]]" or "{name, hp: health}".
+// A plain target ("x", "obj.x", "arr[0]") is returned unchanged.
+static Node* parse_pattern_target(Parser* parser) {
+    if (check(parser, TK_LBRACKET)) {
+        advance(parser);
+        Node* node = new_node(parser, ND_LIST);
+        while (!check(parser, TK_RBRACKET)) {
+            if (check(parser, TK_EOF)) {
+                parse_error_at(parser, parser->current.line, "unexpected end of file in a pattern");
+            }
+            add_child(parser, node, parse_pattern_target(parser));
+            if (!match(parser, TK_COMMA)) break;
+        }
+        consume(parser, TK_RBRACKET, "expected ']' after the pattern");
+        return node;
+    }
+    if (check(parser, TK_LBRACE)) {
+        advance(parser);
+        Node* node = new_node(parser, ND_DICT);
+        while (!check(parser, TK_RBRACE)) {
+            if (check(parser, TK_EOF)) {
+                parse_error_at(parser, parser->current.line, "unexpected end of file in a pattern");
+            }
+            Node* target = parse_pattern_target(parser);
+            Node* key;
+            if (check(parser, TK_COLON)) {
+                advance(parser);
+                if (target->type == ND_STRING) {
+                    key = target;
+                } else if (target->type == ND_IDENT) {
+                    key = new_node(parser, ND_STRING);
+                    key->str_val = target->name;
+                    key->str_len = target->name_len;
+                } else {
+                    parse_error_at(parser, target->line, "expected a key in the pattern");
+                }
+                target = parse_pattern_target(parser);
+            } else {
+                if (target->type != ND_IDENT) {
+                    parse_error_at(parser, target->line, "expected a name or 'key: name' in the pattern");
+                }
+                key = new_node(parser, ND_STRING);
+                key->str_val = target->name;
+                key->str_len = target->name_len;
+            }
+            add_child(parser, node, key);
+            add_child(parser, node, target);
+            if (!match(parser, TK_COMMA)) break;
+        }
+        consume(parser, TK_RBRACE, "expected '}' after the pattern");
+        return node;
+    }
+    return parse_postfix(parser);
+}
+
+// The loop variable(s) of "for": one ident, or a comma pattern "i, item".
+static Node* parse_for_target(Parser* parser) {
+    if (check(parser, TK_LBRACKET) || check(parser, TK_LBRACE)) {
+        return parse_pattern_target(parser);
+    }
+    if (!check(parser, TK_IDENT)) {
+        parse_error_at(parser, parser->current.line, "expected loop variable name");
+    }
+    Node* first = parse_pattern_target(parser);
+    if (!check(parser, TK_COMMA)) return first;
+    Node* node = new_node(parser, ND_LIST);
+    add_child(parser, node, first);
+    while (match(parser, TK_COMMA)) {
+        add_child(parser, node, parse_pattern_target(parser));
+    }
+    return node;
+}
+
+// One "for pattern in iterable if condition" clause of a comprehension.
+static Node* parse_comp_clause(Parser* parser) {
+    consume(parser, TK_FOR, "expected 'for' in the comprehension");
+    Node* clause = new_node(parser, ND_COMP_CLAUSE);
+    clause->left = parse_for_target(parser);
+    consume(parser, TK_IN, "expected 'in' after the comprehension variable");
+    parser->no_tuple++;
+    clause->right = parse_expression(parser);
+    if (match(parser, TK_IF)) {
+        clause->then_branch = parse_expression(parser);
+    }
+    parser->no_tuple--;
+    return clause;
+}
+
 static Node* parse_var_decl(Parser* parser, bool is_mutable) {
     Node* decl = new_node(parser, ND_VAR_DECL);
     decl->is_mutable = is_mutable;
 
-    if (!check(parser, TK_IDENT)) {
-        parse_error_at(parser, parser->current.line, "expected variable name");
+    // pattern declaration: "var a, b = pair", "var [a, b] = pair", "var {name, hp} = player"
+    if (check(parser, TK_LBRACKET) || check(parser, TK_LBRACE) || scan_pattern_decl_ahead(parser)) {
+        Node* pattern;
+        if (check(parser, TK_LBRACKET) || check(parser, TK_LBRACE)) {
+            pattern = parse_pattern_target(parser);
+        } else {
+            pattern = new_node(parser, ND_LIST);
+            for (;;) {
+                add_child(parser, pattern, parse_pattern_target(parser));
+                if (!match(parser, TK_COMMA)) break;
+            }
+        }
+        consume(parser, TK_EQ, "expected '=' after the pattern");
+        Node* node = new_node(parser, ND_UNPACK_DECL);
+        node->is_mutable = is_mutable;
+        node->left = pattern;
+        node->right = parse_expression(parser);
+        if (check(parser, TK_COMMA)) {
+            Node* list = new_node(parser, ND_LIST);
+            add_child(parser, list, node->right);
+            while (match(parser, TK_COMMA)) {
+                add_child(parser, list, parse_expression(parser));
+            }
+            node->right = list;
+        }
+        expect_semicolon(parser);
+        return node;
     }
-    advance(parser);
-    decl->name = copy_name(parser, parser->previous);
-    decl->name_len = parser->previous.length;
 
-    if (match(parser, TK_EQ)) {
-        decl->right = parse_expression(parser);
+    int first = 1;
+    for (;;) {
+        if (!check(parser, TK_IDENT)) {
+            parse_error_at(parser, parser->current.line, "expected variable name");
+        }
+        advance(parser);
+        Node* var = new_node(parser, ND_VAR_DECL);
+        var->name = copy_name(parser, parser->previous);
+        var->name_len = parser->previous.length;
+        var->is_mutable = is_mutable;
+
+        if (match(parser, TK_EQ)) {
+            // commas separate the declarations here, not tuple elements
+            parser->no_tuple++;
+            var->right = parse_expression(parser);
+            parser->no_tuple--;
+        }
+
+        if (first) {
+            decl->name = var->name;
+            decl->name_len = var->name_len;
+            decl->right = var->right;
+            first = 0;
+        } else {
+            add_child(parser, decl, var);
+        }
+
+        if (!match(parser, TK_COMMA)) break;
     }
     expect_semicolon(parser);
     return decl;
@@ -139,9 +379,55 @@ static Node* parse_def(Parser* parser) {
         def->name_len = parser->previous.length;
     }
 
+    // operator overloads inside a class: "def operator+(other) { ... }"
+    if (def->name && def->name_len == 8 && memcmp(def->name, "operator", 8) == 0) {
+        switch (parser->current.type) {
+            case TK_PLUS: case TK_MINUS: case TK_STAR: case TK_SLASH:
+            case TK_PERCENT: case TK_POW: case TK_EQ_EQ: case TK_NE:
+            case TK_LT: case TK_LE: case TK_GT: case TK_GE:
+            case TK_AMP: case TK_PIPE: case TK_CARET: case TK_SHL: case TK_SHR: {
+                char* op_text = copy_name(parser, parser->current);
+                advance(parser);
+                size_t total = strlen("@op+") + strlen(op_text) + 1;
+                char* synthetic = (char*)mem_alloc(parser->mem, total);
+                snprintf(synthetic, total, "@op%s", op_text);
+                def->name = synthetic;
+                def->name_len = (int)strlen(synthetic);
+                break;
+            }
+            default: break;
+        }
+    }
+
+    // property accessors inside a class: "def get hp() { ... }" / "def set hp(v) { ... }"
+    if (def->name && !check(parser, TK_LPAREN) &&
+        ((def->name_len == 3 && memcmp(def->name, "get", 3) == 0) ||
+         (def->name_len == 3 && memcmp(def->name, "set", 3) == 0)) &&
+        check(parser, TK_IDENT)) {
+        Lexer saved_lexer = parser->lexer;
+        Token saved_current = parser->current;
+        advance(parser);
+        char* prop = copy_name(parser, parser->previous);
+        if (check(parser, TK_LPAREN)) {
+            const char* kind = def->name_len == 3 && def->name[0] == 'g' ? "@get:" : "@set:";
+            size_t total = strlen(kind) + strlen(prop) + 1;
+            char* synthetic = (char*)mem_alloc(parser->mem, total);
+            snprintf(synthetic, total, "%s%s", kind, prop);
+            def->name = synthetic;
+            def->name_len = (int)strlen(synthetic);
+        } else {
+            parser->lexer = saved_lexer;
+            parser->current = saved_current;
+        }
+    }
+
     consume(parser, TK_LPAREN, "expected '(' after the function name");
 
     while (!check(parser, TK_RPAREN)) {
+        // a variadic parameter "...name" or a keyword collector "**name";
+        // either one must be the last parameter
+        bool is_rest = match(parser, TK_ELLIPSIS);
+        bool is_kwargs = !is_rest && match(parser, TK_POW);
         if (!check(parser, TK_IDENT)) {
             parse_error_at(parser, parser->current.line, "expected parameter name");
         }
@@ -149,7 +435,17 @@ static Node* parse_def(Parser* parser) {
         Node* param = new_node(parser, ND_IDENT);
         param->name = copy_name(parser, parser->previous);
         param->name_len = parser->previous.length;
+        param->is_rest = is_rest;
+        param->is_kwargs = is_kwargs;
         add_child(parser, def, param);
+
+        if (is_rest || is_kwargs) break;
+        if (match(parser, TK_EQ)) {
+            // a default value: "def f(a = 5)" (commas separate parameters here)
+            parser->no_tuple++;
+            param->right = parse_expression(parser);
+            parser->no_tuple--;
+        }
 
         if (!match(parser, TK_COMMA)) break;
     }
@@ -192,13 +488,7 @@ static Node* parse_while(Parser* parser) {
 static Node* parse_for(Parser* parser) {
     Node* node = new_node(parser, ND_FOR);
 
-    if (!check(parser, TK_IDENT)) {
-        parse_error_at(parser, parser->current.line, "expected loop variable name");
-    }
-    advance(parser);
-    node->left = new_node(parser, ND_IDENT);
-    node->left->name = copy_name(parser, parser->previous);
-    node->left->name_len = parser->previous.length;
+    node->left = parse_for_target(parser);
 
     consume(parser, TK_IN, "expected 'in' after loop variable");
     node->right = parse_expression(parser);
@@ -271,10 +561,17 @@ static Node* parse_class(Parser* parser, bool is_struct) {
         if (check(parser, TK_EOF)) {
             parse_error_at(parser, parser->current.line, "unexpected end of file in a class body");
         }
+        if (match(parser, TK_SEMI)) continue; // empty statement
+        bool is_static = match(parser, TK_STATIC);
         if (check(parser, TK_DEF)) {
             advance(parser);
-            add_child(parser, methods, parse_def(parser));
+            Node* method = parse_def(parser);
+            method->is_static = is_static;
+            add_child(parser, methods, method);
             continue;
+        }
+        if (is_static) {
+            parse_error_at(parser, parser->current.line, "expected 'def' after 'static'");
         }
         Node* field = parse_statement(parser);
         if (field->type != ND_VAR_DECL && field->type != ND_TYPED_DECL) {
@@ -304,7 +601,9 @@ static Node* parse_extends(Parser* parser, Node* node) {
 // switch value { case 1: { } case 2: { } default: { } }
 static Node* parse_switch(Parser* parser) {
     Node* node = new_node(parser, ND_SWITCH);
+    parser->no_tuple++;
     node->left = parse_expression(parser);
+    parser->no_tuple--;
     expect_colon(parser);
     consume(parser, TK_LBRACE, "expected '{' after the switch value");
 
@@ -312,9 +611,12 @@ static Node* parse_switch(Parser* parser) {
         if (check(parser, TK_EOF)) {
             parse_error_at(parser, parser->current.line, "unexpected end of file in a switch");
         }
+        if (match(parser, TK_SEMI)) continue; // empty statement between cases
         Node* branch = new_node(parser, ND_BLOCK);
         if (match(parser, TK_CASE)) {
+            parser->no_tuple++;
             branch->left = parse_expression(parser);
+            parser->no_tuple--;
         } else if (match(parser, TK_DEFAULT)) {
             branch->left = NULL; // the default branch
         } else {
@@ -328,27 +630,55 @@ static Node* parse_switch(Parser* parser) {
     return node;
 }
 
-static Node* parse_statement(Parser* parser) {
-    if (is_typed_declaration(parser)) {
-        ValueType type;
-        type_from_name(parser->current.start, parser->current.length, &type);
-        advance(parser); // the type name
+static Node* parse_typed_decl(Parser* parser, ValueType type) {
+    Node* decl = new_node(parser, ND_TYPED_DECL);
+    decl->value_type = (int)type;
 
-        Node* decl = new_node(parser, ND_TYPED_DECL);
-        decl->value_type = (int)type;
-
+    int first = 1;
+    for (;;) {
         if (!check(parser, TK_IDENT)) {
             parse_error_at(parser, parser->current.line, "expected a variable name");
         }
         advance(parser);
-        decl->name = copy_name(parser, parser->previous);
-        decl->name_len = parser->previous.length;
+        Node* var = new_node(parser, ND_VAR_DECL);
+        var->name = copy_name(parser, parser->previous);
+        var->name_len = parser->previous.length;
+        var->value_type = (int)type;
+        var->is_mutable = true;
 
         if (match(parser, TK_EQ)) {
-            decl->right = parse_expression(parser);
+            parser->no_tuple++;
+            var->right = parse_expression(parser);
+            parser->no_tuple--;
         }
-        expect_semicolon(parser);
-        return decl;
+
+        if (first) {
+            decl->name = var->name;
+            decl->name_len = var->name_len;
+            decl->right = var->right;
+            first = 0;
+        } else {
+            add_child(parser, decl, var);
+        }
+
+        if (!match(parser, TK_COMMA)) break;
+    }
+    expect_semicolon(parser);
+    return decl;
+}
+
+static Node* parse_statement(Parser* parser) {
+    if (check(parser, TK_SEMI)) {
+        // an empty statement: a lone ';' (the usual statement terminator was
+        // already consumed by the previous statement) is a no-op
+        advance(parser);
+        return new_node(parser, ND_BLOCK);
+    }
+    if (is_typed_declaration(parser)) {
+        ValueType type;
+        type_from_name(parser->current.start, parser->current.length, &type);
+        advance(parser); // the type name
+        return parse_typed_decl(parser, type);
     }
     if (check(parser, TK_LET)) {
         advance(parser);
@@ -460,15 +790,148 @@ static Node* parse_statement(Parser* parser) {
         advance(parser);
         Node* node = new_node(parser, ND_TRY);
         node->then_branch = parse_block(parser);
-        consume(parser, TK_CATCH, "expected 'catch' after the try block");
+        bool has_catch = false;
+        bool has_finally = false;
+        if (match(parser, TK_CATCH)) {
+            has_catch = true;
+            // the variable after 'catch' is optional: "catch { ... }"
+            if (check(parser, TK_IDENT)) {
+                advance(parser);
+                node->name = copy_name(parser, parser->previous);
+                node->name_len = parser->previous.length;
+            }
+            node->else_branch = parse_block(parser);
+        }
+        if (match(parser, TK_FINALLY)) {
+            has_finally = true;
+            // the finally block is stored as the only child of the try node
+            add_child(parser, node, parse_block(parser));
+        }
+        if (!has_catch && !has_finally) {
+            parse_error_at(parser, parser->current.line,
+                           "expected 'catch' or 'finally' after the try block");
+        }
+        return node;
+    }
+    if (check(parser, TK_THROW)) {
+        advance(parser);
+        Node* node = new_node(parser, ND_THROW);
+        node->right = parse_expression(parser);
+        expect_semicolon(parser);
+        return node;
+    }
+    if (check(parser, TK_ENUM)) {
+        // enum Name { A, B = 5, C } desugars to a dictionary constant:
+        // var Name = {"A": 0, "B": 5, "C": 6} (auto values continue the last)
+        advance(parser);
         if (!check(parser, TK_IDENT)) {
-            parse_error_at(parser, parser->current.line, "expected a variable name after 'catch'");
+            parse_error_at(parser, parser->current.line, "expected a name after 'enum'");
         }
         advance(parser);
-        node->name = copy_name(parser, parser->previous);
-        node->name_len = parser->previous.length;
-        node->else_branch = parse_block(parser);
-        return node;
+        Node* decl = new_node(parser, ND_VAR_DECL);
+        decl->is_mutable = false;
+        decl->name = copy_name(parser, parser->previous);
+        decl->name_len = parser->previous.length;
+
+        Node* dict = new_node(parser, ND_DICT);
+        decl->right = dict;
+        parser_register_enum(parser, decl->name, decl->name_len);
+        consume(parser, TK_LBRACE, "expected '{' after the enum name");
+
+        Node* previous_expr = NULL;
+        int64_t previous_int = -1;
+        bool previous_is_int = false;
+        bool has_payloads = false;
+        {
+            // prescan: does any member declare a payload "Name(...)"?
+            Lexer lx = parser->lexer;
+            Token t;
+            int brace = 1, paren = 0;
+            for (int i = 0; i < 100000 && brace > 0; i++) {
+                t = lexer_next(&lx);
+                if (t.type == TK_EOF) break;
+                if (t.type == TK_LBRACE) brace++;
+                else if (t.type == TK_RBRACE) brace--;
+                else if (t.type == TK_LPAREN) { if (brace == 1 && paren == 0) has_payloads = true; paren++; }
+                else if (t.type == TK_RPAREN) paren--;
+            }
+        }
+        while (!check(parser, TK_RBRACE)) {
+            if (check(parser, TK_EOF)) {
+                parse_error_at(parser, parser->current.line, "unexpected end of file in enum");
+            }
+            if (!check(parser, TK_IDENT)) {
+                parse_error_at(parser, parser->current.line, "expected a member name in enum");
+            }
+            advance(parser);
+            Node* key = new_node(parser, ND_STRING);
+            key->str_val = copy_name(parser, parser->previous);
+            key->str_len = parser->previous.length;
+
+            Node* value = NULL;
+            if (check(parser, TK_LPAREN)) {
+                // a payload member: "Chase(speed)" — the stored value is the
+                // one-element list ["Chase"]; State.Chase(2.5) builds
+                // ["Chase", 2.5] (see the call transform in parse_postfix)
+                advance(parser);
+                while (!check(parser, TK_RPAREN)) {
+                    if (!check(parser, TK_IDENT)) {
+                        parse_error_at(parser, parser->current.line,
+                                       "expected a payload name in enum");
+                    }
+                    advance(parser);
+                    if (match(parser, TK_EQ)) (void)parse_expression(parser); // optional default, ignored
+                    if (!match(parser, TK_COMMA)) break;
+                }
+                consume(parser, TK_RPAREN, "expected ')' after the enum payload");
+                value = new_node(parser, ND_LIST);
+                Node* tag = new_node(parser, ND_STRING);
+                tag->str_val = key->str_val;
+                tag->str_len = key->str_len;
+                add_child(parser, value, tag);
+                has_payloads = true;
+                previous_is_int = false;
+            } else if (match(parser, TK_EQ)) {
+                parser->no_tuple++;
+                value = parse_expression(parser);
+                parser->no_tuple--;
+                previous_is_int = (value->type == ND_NUMBER);
+                if (previous_is_int) previous_int = value->int_val;
+            } else if (!previous_expr && !has_payloads) {
+                value = new_node(parser, ND_NUMBER);
+                value->int_val = 0;
+                previous_is_int = true;
+                previous_int = 0;
+            } else if (has_payloads) {
+                // in a payload enum a bare member is the one-element tag list
+                value = new_node(parser, ND_LIST);
+                Node* tag = new_node(parser, ND_STRING);
+                tag->str_val = key->str_val;
+                tag->str_len = key->str_len;
+                add_child(parser, value, tag);
+                previous_is_int = false;
+            } else if (previous_is_int) {
+                value = new_node(parser, ND_NUMBER);
+                value->int_val = previous_int + 1;
+                previous_int += 1;
+            } else {
+                value = new_node(parser, ND_BINARY);
+                value->op = TK_PLUS;
+                value->left = previous_expr;
+                Node* one = new_node(parser, ND_NUMBER);
+                one->int_val = 1;
+                value->right = one;
+            }
+            if (value) previous_expr = value;
+            add_child(parser, dict, key);
+            add_child(parser, dict, value);
+            if (!match(parser, TK_COMMA) && !check(parser, TK_RBRACE)) {
+                parse_error_at(parser, parser->current.line, "expected ',' or '}' in enum");
+            }
+        }
+        consume(parser, TK_RBRACE, "expected '}' to close the enum");
+        expect_semicolon(parser);
+        return decl;
     }
     if (check(parser, TK_IF)) {
         advance(parser);
@@ -627,24 +1090,29 @@ static Node* parse_shift(Parser* parser) {
 
 static Node* parse_term(Parser* parser) {
     Node* left = parse_factor(parser);
-    while (check(parser, TK_PLUS) || check(parser, TK_MINUS)) {
-        // --ex suffix: disable binary exceptions for the expression so far
-        if (check(parser, TK_MINUS)) {
-            Lexer saved = parser->lexer;
-            Token saved_cur = parser->current;
+    while (check(parser, TK_PLUS) || check(parser, TK_MINUS) || check(parser, TK_DASH_DOLLAR)) {
+        // -$flag suffix on the expression so far:
+        //   -$ex  disable binary exceptions (no rounding cleanup)
+        //   -$noE print floats without scientific 'e' shortening
+        if (check(parser, TK_DASH_DOLLAR)) {
             advance(parser);
-            if (check(parser, TK_MINUS)) {
-                advance(parser);
-                if (check(parser, TK_IDENT) && parser->current.length == 2 &&
-                    memcmp(parser->current.start, "ex", 2) == 0) {
-                    advance(parser);
-                    Node* node = new_node(parser, ND_NO_EX);
-                    node->left = left;
-                    return node;
-                }
+            if (!check(parser, TK_IDENT)) {
+                parse_error_at(parser, parser->current.line,
+                               "expected a flag name after '-$' (ex or noE)");
             }
-            parser->lexer = saved;
-            parser->current = saved_cur;
+            Token flag = parser->current;
+            advance(parser);
+            Node* node = NULL;
+            if (flag.length == 2 && memcmp(flag.start, "ex", 2) == 0) {
+                node = new_node(parser, ND_NO_EX);
+            } else if (flag.length == 3 && memcmp(flag.start, "noE", 3) == 0) {
+                node = new_node(parser, ND_NO_E);
+            } else {
+                char* name = copy_name(parser, flag);
+                parse_error_at(parser, flag.line, "unknown flag '-$%s' (expected ex or noE)", name);
+            }
+            node->left = left;
+            return node;
         }
         TokenType op = parser->current.type;
         advance(parser);
@@ -687,6 +1155,15 @@ static Node* parse_factor(Parser* parser) {
 }
 
 static Node* parse_unary(Parser* parser) {
+    if (check(parser, TK_INC) || check(parser, TK_DEC)) {
+        TokenType op = parser->current.type;
+        advance(parser);
+        Node* node = new_node(parser, ND_UNARY);
+        node->op = op;
+        node->right = parse_unary(parser);
+        node->is_prefix = true;
+        return node;
+    }
     if (check(parser, TK_MINUS) || check(parser, TK_PLUS)) {
         TokenType op = parser->current.type;
         advance(parser);
@@ -698,9 +1175,69 @@ static Node* parse_unary(Parser* parser) {
     return parse_postfix(parser);
 }
 
+// Time-unit string literal: s"20", ms"500", m"20", h"1.5" ->
+// a plain string that starts with the unit ("s20", "ms500", ...).
+static bool is_time_unit_name(const Token* token) {
+    if (token->type != TK_IDENT) return false;
+    if (token->length == 1)
+        return token->start[0] == 's' || token->start[0] == 'm' || token->start[0] == 'h';
+    return token->length == 2 && token->start[0] == 'm' && token->start[1] == 's';
+}
+
+static bool try_parse_unit_string(Parser* parser, Node** out) {
+    if (!is_time_unit_name(&parser->current)) return false;
+    Lexer saved_lexer = parser->lexer;
+    Token saved_current = parser->current;
+    Token unit_tok = parser->current;
+    advance(parser);
+    if (!check(parser, TK_STRING) || parser->current.is_fstring) {
+        parser->lexer = saved_lexer;
+        parser->current = saved_current;
+        return false;
+    }
+    Token text_tok = parser->current;
+    advance(parser);
+    int total = unit_tok.length + text_tok.length;
+    char* value = (char*)mem_alloc(parser->mem, (size_t)total + 1);
+    memcpy(value, unit_tok.start, (size_t)unit_tok.length);
+    memcpy(value + unit_tok.length, text_tok.start, (size_t)text_tok.length);
+    value[total] = '\0';
+    Node* node = new_node(parser, ND_STRING);
+    node->str_val = value;
+    node->str_len = total;
+    node->line = unit_tok.line;
+    *out = node;
+    return true;
+}
+
 // Parses a single call argument. Detects "name = <ident>" pattern which marks
 // the call result to be assigned to the named variable (e.g. math.pi(8, name=p)).
+// Also handles pyparse modes: "file, <path>" / "lib, <path>" and the legacy "file\"<path>\"".
 static Node* parse_call_arg(Parser* parser) {
+    Node* unit_string = NULL;
+    if (try_parse_unit_string(parser, &unit_string)) return unit_string;
+    if (check(parser, TK_FILE) || check(parser, TK_LIB)) {
+        Token mode_tok = parser->current;
+        advance(parser);
+        Node* node = new_node(parser, ND_PYPARSE_ARG);
+        node->name = mem_strndup(parser->mem, mode_tok.start, (size_t)mode_tok.length);
+        node->name_len = mode_tok.length;
+        node->line = mode_tok.line;
+        if (match(parser, TK_COMMA)) {
+            // pyparse.get(file, r"c:\path\script.py")
+            node->right = parse_expression(parser);
+            return node;
+        }
+        // legacy form: file"c:\path\script.py"
+        if (!check(parser, TK_STRING)) {
+            parse_error_at(parser, parser->current.line, "expected a string after 'file' or 'lib'");
+        }
+        Token path_tok = parser->current;
+        advance(parser);
+        node->str_val = copy_name(parser, path_tok);
+        node->str_len = path_tok.length;
+        return node;
+    }
     if (check(parser, TK_IDENT)) {
         // Save state in case the "name = <ident>" pattern doesn't match.
         Lexer saved_lexer = parser->lexer;
@@ -726,7 +1263,33 @@ static Node* parse_call_arg(Parser* parser) {
         parser->lexer = saved_lexer;
         parser->current = saved_current;
     }
+    if (check(parser, TK_IDENT)) {
+        // a named argument: "name = expression" (but not "==")
+        Lexer saved_lexer = parser->lexer;
+        Token saved_current = parser->current;
+        Token name_tok = parser->current;
+        advance(parser);
+        if (check(parser, TK_EQ)) {
+            advance(parser);
+            Node* arg = new_node(parser, ND_KW_ARG);
+            arg->name = copy_name(parser, name_tok);
+            arg->name_len = name_tok.length;
+            arg->right = parse_expression(parser);
+            return arg;
+        }
+        parser->lexer = saved_lexer;
+        parser->current = saved_current;
+    }
     return parse_expression(parser);
+}
+
+// A call argument with tuple assignments suppressed, so "f(a, b = 2)" keeps
+// parsing as two arguments (the second one named) and not as a tuple.
+static Node* parse_call_arg_guarded(Parser* parser) {
+    parser->no_tuple++;
+    Node* arg = parse_call_arg(parser);
+    parser->no_tuple--;
+    return arg;
 }
 
 static Node* parse_postfix(Parser* parser) {
@@ -738,27 +1301,99 @@ static Node* parse_postfix(Parser* parser) {
             Node* call = new_node(parser, ND_CALL);
             call->left = expr;
             if (!check(parser, TK_RPAREN)) {
-                do {
-                    add_child(parser, call, parse_call_arg(parser));
-                } while (match(parser, TK_COMMA));
+                for (;;) {
+                    add_child(parser, call, parse_call_arg_guarded(parser));
+                    if (!match(parser, TK_COMMA)) break;
+                    if (check(parser, TK_RPAREN)) break; // trailing comma
+                }
             }
             consume(parser, TK_RPAREN, "expected ')' after arguments");
-            expr = call;
+            if (expr->type == ND_FIELD && expr->left->type == ND_IDENT &&
+                parser_is_enum(parser, expr->left->name, expr->left->name_len)) {
+                // an enum payload constructor: State.Chase(2.5) -> ["Chase", 2.5]
+                Node* list = new_node(parser, ND_LIST);
+                Node* tag = new_node(parser, ND_STRING);
+                tag->str_val = expr->name;
+                tag->str_len = expr->name_len;
+                add_child(parser, list, tag);
+                for (int i = 0; i < call->child_count; i++) add_child(parser, list, call->children[i]);
+                expr = list;
+            } else {
+                expr = call;
+            }
             continue;
         }
         if (check(parser, TK_LBRACKET)) {
             advance(parser);
-            Node* index = new_node(parser, ND_INDEX);
-            index->left = expr;
-            index->right = parse_expression(parser);
-            consume(parser, TK_RBRACKET, "expected ']' after index");
-            expr = index;
+            parser->no_tuple++;
+            // a slice "value[start:end:step]" keeps its three parts (nil for
+            // the omitted ones) as the children of the index node
+            Node* first = NULL;
+            if (!check(parser, TK_COLON)) {
+                first = parse_expression(parser);
+            }
+            if (match(parser, TK_COLON)) {
+                Node* slice = new_node(parser, ND_INDEX);
+                slice->left = expr;
+                add_child(parser, slice, first ? first : new_node(parser, ND_NIL));
+                Node* last = NULL;
+                if (!check(parser, TK_COLON) && !check(parser, TK_RBRACKET)) {
+                    last = parse_expression(parser);
+                }
+                add_child(parser, slice, last ? last : new_node(parser, ND_NIL));
+                Node* step = NULL;
+                if (match(parser, TK_COLON) && !check(parser, TK_RBRACKET)) {
+                    step = parse_expression(parser);
+                }
+                add_child(parser, slice, step ? step : new_node(parser, ND_NIL));
+                consume(parser, TK_RBRACKET, "expected ']' after slice");
+                expr = slice;
+            } else {
+                Node* index = new_node(parser, ND_INDEX);
+                index->left = expr;
+                index->right = first;
+                consume(parser, TK_RBRACKET, "expected ']' after index");
+                expr = index;
+            }
+            parser->no_tuple--;
             continue;
         }
-        if (check(parser, TK_DOT)) {
+        if (check(parser, TK_DOT) || check(parser, TK_OPT_DOT)) {
             advance(parser);
+            bool optional = parser->previous.type == TK_OPT_DOT;
+            if (optional && check(parser, TK_LPAREN)) {
+                // fn?.() - call the value itself when it is not nil
+                advance(parser);
+                Node* call = new_node(parser, ND_CALL);
+                call->left = expr;
+                call->is_optional = true;
+                if (!check(parser, TK_RPAREN)) {
+                    for (;;) {
+                        add_child(parser, call, parse_call_arg_guarded(parser));
+                        if (!match(parser, TK_COMMA)) break;
+                        if (check(parser, TK_RPAREN)) break; // trailing comma
+                    }
+                }
+                consume(parser, TK_RPAREN, "expected ')' after arguments");
+                expr = call;
+                continue;
+            }
+            if (optional && check(parser, TK_LBRACKET)) {
+                // value?.[index]
+                advance(parser);
+                Node* index = new_node(parser, ND_INDEX);
+                index->left = expr;
+                index->is_optional = true;
+                parser->no_tuple++;
+                index->right = parse_expression(parser);
+                parser->no_tuple--;
+                consume(parser, TK_RBRACKET, "expected ']' after index");
+                expr = index;
+                continue;
+            }
             if (!check(parser, TK_IDENT)) {
-                parse_error_at(parser, parser->current.line, "expected a name after '.'");
+                parse_error_at(parser, parser->current.line,
+                               optional ? "expected a name after '?.'" : "expected a name after '.'");
             }
             advance(parser);
             char* member_name = copy_name(parser, parser->previous);
@@ -771,22 +1406,52 @@ static Node* parse_postfix(Parser* parser) {
                 method->left = expr;
                 method->name = member_name;
                 method->name_len = member_length;
+                method->is_optional = optional;
 
         if (!check(parser, TK_RPAREN)) {
-            do {
-                add_child(parser, method, parse_call_arg(parser));
-            } while (match(parser, TK_COMMA));
+            for (;;) {
+                add_child(parser, method, parse_call_arg_guarded(parser));
+                if (!match(parser, TK_COMMA)) break;
+                if (check(parser, TK_RPAREN)) break; // trailing comma
+            }
         }
         consume(parser, TK_RPAREN, "expected ')' after the method arguments");
-        expr = method;
+        if (!optional && expr->type == ND_IDENT &&
+            parser_is_enum(parser, expr->name, expr->name_len)) {
+            // an enum payload constructor written as a "method" call on the
+            // enum namespace: State.Chase(2.5) -> ["Chase", 2.5]
+            Node* list = new_node(parser, ND_LIST);
+            Node* tag = new_node(parser, ND_STRING);
+            tag->str_val = member_name;
+            tag->str_len = member_length;
+            add_child(parser, list, tag);
+            for (int i = 0; i < method->child_count; i++) add_child(parser, list, method->children[i]);
+            expr = list;
+        } else {
+            expr = method;
+        }
     } else {
                 // a field access
                 Node* field = new_node(parser, ND_FIELD);
                 field->left = expr;
                 field->name = member_name;
                 field->name_len = member_length;
+                field->is_optional = optional;
                 expr = field;
             }
+            continue;
+        }
+        // a postfix ++/-- must stay on the same line, otherwise a prefix
+        // "--c" starting the next statement would be eaten as a postfix
+        // decrement of the previous line's last expression
+        if ((check(parser, TK_INC) || check(parser, TK_DEC)) &&
+            parser->current.line == parser->previous.line) {
+            Node* node = new_node(parser, ND_UNARY);
+            node->op = parser->current.type;
+            advance(parser);
+            node->right = expr;
+            node->is_prefix = false;
+            expr = node;
             continue;
         }
         break;
@@ -926,6 +1591,22 @@ static Node* parse_primary(Parser* parser) {
         return parse_def(parser);
     }
 
+    if (check(parser, TK_YIELD)) {
+        advance(parser);
+        Node* node = new_node(parser, ND_YIELD);
+        if (!check(parser, TK_SEMI) && !check(parser, TK_RBRACE) &&
+            !check(parser, TK_RPAREN) && !check(parser, TK_COMMA) &&
+            !check(parser, TK_RBRACKET) && !check(parser, TK_EOF)) {
+            node->right = parse_expression(parser);
+        }
+        return node;
+    }
+
+    {
+        Node* unit_string = NULL;
+        if (try_parse_unit_string(parser, &unit_string)) return unit_string;
+    }
+
     if (check(parser, TK_IDENT)) {
         advance(parser);
         Node* node = new_node(parser, ND_IDENT);
@@ -959,6 +1640,23 @@ static Node* parse_primary(Parser* parser) {
         return node;
     }
 
+    /* pyparse.get(file"...") / pyparse.get(lib"...") */
+    if (check(parser, TK_FILE) || check(parser, TK_LIB)) {
+        Token mode_tok = parser->current;
+        advance(parser);
+        if (!check(parser, TK_STRING)) {
+            parse_error_at(parser, parser->current.line, "expected a string after 'file' or 'lib'");
+        }
+        Token path_tok = parser->current;
+        advance(parser);
+        Node* node = new_node(parser, ND_PYPARSE_ARG);
+        node->name = mem_strndup(parser->mem, mode_tok.start, (size_t)mode_tok.length);
+        node->name_len = mode_tok.length;
+        node->str_val = copy_name(parser, path_tok);
+        node->str_len = path_tok.length;
+        return node;
+    }
+
     if (check(parser, TK_TRUE) || check(parser, TK_FALSE)) {
         bool value = check(parser, TK_TRUE);
         advance(parser);
@@ -973,31 +1671,86 @@ static Node* parse_primary(Parser* parser) {
     }
 
     if (match(parser, TK_LPAREN)) {
+        parser->no_tuple++;
         Node* expr = parse_expression(parser);
+        parser->no_tuple--;
         consume(parser, TK_RPAREN, "expected ')' after expression");
         return expr;
     }
 
     if (match(parser, TK_LBRACKET)) {
-        Node* node = new_node(parser, ND_LIST);
-        if (!check(parser, TK_RBRACKET)) {
-            do {
-                add_child(parser, node, parse_expression(parser));
-            } while (match(parser, TK_COMMA));
+        parser->no_tuple++;
+        if (match(parser, TK_RBRACKET)) {
+            parser->no_tuple--;
+            return new_node(parser, ND_LIST);
         }
+        Node* first = parse_expression(parser);
+        if (check(parser, TK_FOR)) {
+            // a comprehension: "[expr for x in xs if cond]"
+            Node* comp = new_node(parser, ND_COMPREHENSION);
+            comp->left = first;
+            while (check(parser, TK_FOR)) {
+                add_child(parser, comp, parse_comp_clause(parser));
+            }
+            parser->no_tuple--;
+            consume(parser, TK_RBRACKET, "expected ']' after the comprehension");
+            return comp;
+        }
+        Node* node = new_node(parser, ND_LIST);
+        add_child(parser, node, first);
+        while (match(parser, TK_COMMA)) {
+            if (check(parser, TK_RBRACKET)) break; // trailing comma: "[1, 2, 3,]"
+            add_child(parser, node, parse_expression(parser));
+        }
+        parser->no_tuple--;
         consume(parser, TK_RBRACKET, "expected ']' after list literal");
         return node;
     }
 
     if (match(parser, TK_LBRACE)) {
-        Node* node = new_node(parser, ND_DICT);
-        if (!check(parser, TK_RBRACE)) {
-            do {
-                add_child(parser, node, parse_expression(parser));
-                consume(parser, TK_COLON, "expected ':' after the dictionary key");
-                add_child(parser, node, parse_expression(parser));
-            } while (match(parser, TK_COMMA));
+        parser->no_tuple++;
+        if (match(parser, TK_RBRACE)) {
+            parser->no_tuple--;
+            return new_node(parser, ND_DICT);
         }
+        Node* node = new_node(parser, ND_DICT);
+        int pairs = 0;
+        for (;;) {
+            Node* key = parse_expression(parser);
+            if (!check(parser, TK_COLON)) {
+                // shorthand "{name, hp}" = {"name": name, "hp": hp}
+                if (key->type != ND_IDENT) {
+                    parse_error_at(parser, parser->current.line,
+                                   "expected ':' after the dictionary key");
+                }
+                Node* skey = new_node(parser, ND_STRING);
+                skey->str_val = key->name;
+                skey->str_len = key->name_len;
+                add_child(parser, node, skey);
+                add_child(parser, node, key);
+            } else {
+                advance(parser);
+                Node* value = parse_expression(parser);
+                if (pairs == 0 && check(parser, TK_FOR)) {
+                    // a dictionary comprehension: "{k: v for x in xs}"
+                    Node* comp = new_node(parser, ND_DICT_COMP);
+                    comp->left = key;
+                    comp->right = value;
+                    while (check(parser, TK_FOR)) {
+                        add_child(parser, comp, parse_comp_clause(parser));
+                    }
+                    parser->no_tuple--;
+                    consume(parser, TK_RBRACE, "expected '}' after the comprehension");
+                    return comp;
+                }
+                add_child(parser, node, key);
+                add_child(parser, node, value);
+            }
+            pairs++;
+            if (!match(parser, TK_COMMA)) break;
+            if (check(parser, TK_RBRACE)) break; // trailing comma: "{\"a\": 1,}"
+        }
+        parser->no_tuple--;
         consume(parser, TK_RBRACE, "expected '}' after the dictionary literal");
         return node;
     }
@@ -1007,9 +1760,54 @@ static Node* parse_primary(Parser* parser) {
     return NULL;
 }
 
+// A short lambda: "x -> expr", "(x, y) -> expr", "() -> expr". The body is a
+// single expression, wrapped into a one-statement "return" block.
+static Node* parse_lambda(Parser* parser) {
+    Node* def = new_node(parser, ND_DEF);
+    if (check(parser, TK_IDENT)) {
+        advance(parser);
+        Node* param = new_node(parser, ND_IDENT);
+        param->name = copy_name(parser, parser->previous);
+        param->name_len = parser->previous.length;
+        add_child(parser, def, param);
+    } else {
+        consume(parser, TK_LPAREN, "expected '(' in the lambda");
+        while (!check(parser, TK_RPAREN)) {
+            if (!check(parser, TK_IDENT)) {
+                parse_error_at(parser, parser->current.line, "expected a lambda parameter");
+            }
+            advance(parser);
+            Node* param = new_node(parser, ND_IDENT);
+            param->name = copy_name(parser, parser->previous);
+            param->name_len = parser->previous.length;
+            add_child(parser, def, param);
+            if (!match(parser, TK_COMMA)) break;
+        }
+        consume(parser, TK_RPAREN, "expected ')' after the lambda parameters");
+    }
+    consume(parser, TK_ARROW, "expected '->' in the lambda");
+    Node* body_expr = parse_expression(parser);
+    Node* ret = new_node(parser, ND_RETURN);
+    ret->left = body_expr;
+    Node* block = new_node(parser, ND_BLOCK);
+    add_child(parser, block, ret);
+    def->then_branch = block;
+    return def;
+}
+
 // condition ? value_if_true : value_if_false
+// left ?? right is the nil-coalescing operator: right when left is nil
 static Node* parse_ternary(Parser* parser) {
-    Node* condition = parse_or(parser);
+    Node* condition = scan_lambda_ahead(parser) ? parse_lambda(parser) : parse_or(parser);
+
+    if (check(parser, TK_COALESCE)) {
+        advance(parser);
+        Node* node = new_node(parser, ND_COALESCE);
+        node->left = condition;
+        node->right = parse_ternary(parser);
+        return node;
+    }
+
     if (!check(parser, TK_QUESTION)) return condition;
 
     advance(parser);
@@ -1024,6 +1822,29 @@ static Node* parse_ternary(Parser* parser) {
 static Node* parse_expression(Parser* parser) {
     Node* expr = parse_ternary(parser);
 
+    // a tuple assignment: "a, b = b, a" (suppressed inside call arguments
+    // and literals, where a comma separates items instead)
+    if (parser->no_tuple == 0 && check(parser, TK_COMMA) && scan_tuple_assign_ahead(parser)) {
+        Node* pattern = new_node(parser, ND_LIST);
+        add_child(parser, pattern, expr);
+        while (match(parser, TK_COMMA)) {
+            add_child(parser, pattern, parse_pattern_target(parser));
+        }
+        consume(parser, TK_EQ, "expected '=' in the tuple assignment");
+        Node* assign = new_node(parser, ND_ASSIGN);
+        assign->left = pattern;
+        assign->right = parse_expression(parser);
+        if (check(parser, TK_COMMA)) {
+            Node* list = new_node(parser, ND_LIST);
+            add_child(parser, list, assign->right);
+            while (match(parser, TK_COMMA)) {
+                add_child(parser, list, parse_expression(parser));
+            }
+            assign->right = list;
+        }
+        return assign;
+    }
+
     if (check(parser, TK_EQ)) {
         advance(parser);
         Node* assign = new_node(parser, ND_ASSIGN);
@@ -1033,16 +1854,24 @@ static Node* parse_expression(Parser* parser) {
     }
 
     if (check(parser, TK_PLUS_EQ) || check(parser, TK_MINUS_EQ) || check(parser, TK_STAR_EQ) ||
-        check(parser, TK_SLASH_EQ) || check(parser, TK_PERCENT_EQ)) {
+        check(parser, TK_SLASH_EQ) || check(parser, TK_PERCENT_EQ) || check(parser, TK_AMP_EQ) ||
+        check(parser, TK_PIPE_EQ) || check(parser, TK_CARET_EQ) || check(parser, TK_SHL_EQ) ||
+        check(parser, TK_SHR_EQ) || check(parser, TK_POW_EQ)) {
         TokenType op = parser->current.type;
         advance(parser);
         Node* augment = new_node(parser, ND_AUG_ASSIGN);
         switch (op) {
-            case TK_PLUS_EQ:  augment->op = TK_PLUS;    break;
-            case TK_MINUS_EQ: augment->op = TK_MINUS;   break;
-            case TK_STAR_EQ:  augment->op = TK_STAR;    break;
-            case TK_SLASH_EQ: augment->op = TK_SLASH;   break;
-            default:         augment->op = TK_PERCENT; break;
+            case TK_PLUS_EQ:   augment->op = TK_PLUS;    break;
+            case TK_MINUS_EQ:  augment->op = TK_MINUS;   break;
+            case TK_STAR_EQ:   augment->op = TK_STAR;    break;
+            case TK_SLASH_EQ:  augment->op = TK_SLASH;   break;
+            case TK_AMP_EQ:    augment->op = TK_AMP;     break;
+            case TK_PIPE_EQ:   augment->op = TK_PIPE;    break;
+            case TK_CARET_EQ:  augment->op = TK_CARET;   break;
+            case TK_SHL_EQ:    augment->op = TK_SHL;     break;
+            case TK_SHR_EQ:    augment->op = TK_SHR;     break;
+            case TK_POW_EQ:    augment->op = TK_POW;     break;
+            default:           augment->op = TK_PERCENT; break;
         }
         augment->left = expr;
         augment->right = parse_expression(parser);
@@ -1072,6 +1901,12 @@ Node* parser_parse(Parser* parser, MemSystem* mem, const char* source) {
     while (!check(parser, TK_EOF)) {
         Node* statement = parse_statement(parser);
         add_child(parser, program, statement);
+    }
+    // a lexer error surfaces as TK_EOF, so an empty program would look
+    // valid; propagate it so callers fail (and exit nonzero) instead
+    if (parser->lexer.had_error) {
+        parser->had_error = true;
+        return NULL;
     }
     return program;
 }

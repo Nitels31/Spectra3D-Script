@@ -84,6 +84,10 @@
           "patterns": [
             { "include": "source.sps" }
           ]
+        },
+        {
+          "name": "string.quoted.double.fstring.spec.sps",
+          "match": ":[^}]*"
         }
       ]
     },
@@ -92,6 +96,14 @@
         {
           "name": "constant.character.escape.sps",
           "match": "\\\\(n|t|r|0|\\\\|\"|')"
+        },
+        {
+          "name": "constant.character.escape.hex.sps",
+          "match": "\\\\x[0-9a-fA-F]{2}"
+        },
+        {
+          "name": "constant.character.escape.esc.sps",
+          "match": "\\\\e"
         }
       ]
     },
@@ -123,15 +135,23 @@
       "patterns": [
         {
           "name": "keyword.control.flow.sps",
-          "match": "\\b(if|elif|else|while|for|in|break|continue|return|try|catch|throw)\\b"
+          "match": "\\b(if|elif|else|while|for|in|break|continue|return|yield|try|catch|finally|throw|enum|static|extends)\\b"
         },
         {
           "name": "keyword.control.import.sps",
-          "match": "\\b(import|as|from)\\b"
+          "match": "\\b(import|as|lazy)\\b"
         },
         {
           "name": "keyword.declaration.sps",
-          "match": "\\b(let|var|def|class|struct|enum|namespace)\\b"
+          "match": "\\b(let|var|def|class|struct)\\b"
+        },
+        {
+          "name": "keyword.control.class.sps",
+          "match": "\\b(extends|self)\\b"
+        },
+        {
+          "name": "keyword.control.switch.sps",
+          "match": "\\b(switch|case|default)\\b"
         },
         {
           "name": "keyword.operator.logical.sps",
@@ -139,7 +159,7 @@
         },
         {
           "name": "constant.language.sps",
-          "match": "\\b(true|false|nil|null|undefined)\\b"
+          "match": "\\b(true|false|nil)\\b"
         }
       ]
     },
@@ -147,7 +167,7 @@
       "patterns": [
         {
           "name": "storage.type.sps",
-          "match": "\\b(int|float|double|str|string|bool|list|dict|vec3|color|void|any)\\b(?=\\s+[A-Za-z_])"
+          "match": "\\b(int|float|double|str|string|bool|list|dict|void|any)\\b(?=\\s+[A-Za-z_])"
         },
         {
           "name": "entity.name.type.sps",
@@ -159,7 +179,7 @@
       "patterns": [
         {
           "name": "constant.language.sps",
-          "match": "\\b(PI|E|TAU|INFINITY|NaN)\\b"
+          "match": "\\b(PI|E|TAU|INFINITY|NaN|tau|inf|nan|pi|e)\\b"
         }
       ]
     },
@@ -167,15 +187,35 @@
       "patterns": [
         {
           "name": "support.function.builtin.sps",
-          "match": "\\b(print|len|str|int|float|double|bool|type|input|range|abs|min|max|sum|ord|chr|read_file|write_file|append_file|file_exists|delete_file|file_size|list_dir|make_dir|time|now|sleep|json_parse|json_stringify|json_pretty|sqrt|sin|cos|tan|atan2|pow|floor|ceil|round|random|random_range|map|filter|reduce|lerp|moveTowards|wrap|sign|repeat|shuffle|randomPoint|showMessage|log|logWarning|logError|quit|resultOk|resultError|isOk|isError|unwrap|unwrapOr|callFunction)\\b(?=\\s*\\()"
+          "match": "\\b(print|len|str|int|float|double|bool|type|input|range|abs|min|max|sum|ord|chr|read_file|write_file|append_file|file_exists|delete_file|file_size|list_dir|make_dir|time|now|sleep|json_parse|json_stringify|json_pretty|sqrt|sin|cos|tan|atan2|pow|floor|ceil|round|random|random_range|map|filter|reduce|lerp|moveTowards|wrap|sign|repeat|shuffle|randomPoint|clamp|invLerp|remap|smoothstep|pingPong|fract|degToRad|radToDeg|angleLerp|moveTowardsAngle|randfRange|randChoice|noise2|fbm2|enumerate|any|all|reversed|sorted|minBy|maxBy|groupBy|countBy|loadJson|saveJson|readLines|pathJoin|pathDir|pathName|pathExt|isDir|cwd|listFilesRecursive|hash|base64Encode|base64Decode|hexEncode|hexDecode|next|set|bytes|readBytes|writeBytes|appendBytes|exit|getenv|seed|showMessage|log|logWarning|logError|quit|resultOk|resultError|isOk|isError|unwrap|unwrapOr|callFunction)\\b(?=\\s*\\()"
         },
         {
           "name": "support.function.builtin.sps",
           "match": "\\b(spl_parse|spl_stringify|spl_pretty|spl_load|spl_save)\\b(?=\\s*\\()"
         },
         {
+          "name": "support.function.builtin.sps",
+          "match": "\\b(zip|unique|flatten|sortBy|merge|deepCopy|first|last|take|skip|indexOf|toHex|toBinary|toFixed|padStart|padEnd|charCode|fromCharCode|assert|assertEqual)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.sps",
+          "match": "\\b(regex|regexMatch|regexTest|regexSearch|regexReplace|regexSplit|regexGroupCount)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.sps",
+          "match": "\\b(asin|acos|atan|sinh|cosh|tanh|exp|exp2|log|log10|log2|gcd|lcm|is_prime|factorial|mean|median|format)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.sps",
+          "match": "\\b(tau|inf|nan|pi|e|force|thrust|velocity|calc_time|distance|acceleration|circle_area|circle_circumference|sphere_volume|sphere_surface_area|cube_volume|cube_surface_area|rectangle_area|triangle_area|cylinder_volume|cylinder_surface_area)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.sps",
+          "match": "\\b(printBox|printBanner|printTable|printProgressBar|printTree|printChart|gui_window|gui_button|gui_label|gui_input|gui_show|gui_poll|gui_close|printRed|printGreen|printYellow|printBlue|printCyan|printMagenta|printBold|printColored)\\b(?=\\s*\\()"
+        },
+        {
           "name": "support.function.method.sps",
-          "match": "\\b(upper|lower|strip|split|replace|find|startswith|endswith|contains|count|isdigit|isalpha|isspace|append|pop|insert|remove|index|reverse|sort|clear|join|get|has|keys|values|items|color|colour)\\b(?=\\s*\\()"
+          "match": "\\b(upper|format|lower|strip|split|replace|find|startswith|endswith|contains|count|isdigit|isalpha|isspace|color|colour|append|pop|insert|remove|index|reverse|sort|clear|join|get|has|keys|values|items|length)\\b(?=\\s*\\()"
         }
       ]
     },
@@ -236,6 +276,18 @@
         {
           "name": "keyword.operator.arrow.sps",
           "match": "->"
+        },
+        {
+          "name": "keyword.operator.question.sps",
+          "match": "\\?"
+        },
+        {
+          "name": "keyword.operator.noex.sps",
+          "match": "--ex"
+        },
+        {
+          "name": "keyword.operator.in.sps",
+          "match": "\\bin\\b"
         }
       ]
     },

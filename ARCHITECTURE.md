@@ -244,7 +244,9 @@ The binary format written by `program_serialize()` and read by
 
 ```
 "SPSB"                    4 bytes — magic
-u32 version               1 (SPS_FILE_VERSION)
+u32 version               4 (SPS_FILE_VERSION; 1, 2 and 3 are still readable;
+                            v4 adds per-proto kwargs/generator flags and
+                            parameter names, and per-class property tables)
 u32 proto_count
 for each FunctionProto:
     u32 name_len
@@ -393,6 +395,22 @@ The `OpCode` enum and the matching `OP_NAMES[]` string table live in
 | `OP_IMPORT` | `c` = module proto | — | Run a module |
 | `OP_TRY` | `c` = handler offset | — | Register error handler |
 | `OP_TRY_END` | — | — | Remove error handler |
+| `OP_THROW` | — | [v] → | Raise a catchable error (the value as a string) |
+| `OP_SLICE` | — | [t,start,end,step] → [slice] | `value[start:end:step]`, nil parts omitted |
+| `OP_JMP_IF_NIL` / `OP_JMP_IF_NOT_NIL` | `c` = target | pop → | Conditional jump on nil (for `?.` and `??`) |
+| `OP_SUPER_METHOD` | `a` = name const, `c` = argc | [parent,self,args…] → [result] | Call the parent class implementation (`super.m()`, `super.init()`) |
+| `OP_YIELD` | — | [v] → [nil] | Collect a value into the enclosing generator frame (`yield`) |
+| `OP_CALL_KW` | `a` = kw count, `c` = positional argc | [fn, args…, (name, value)…] → [result] | Call with named arguments / `**kwargs` |
+
+Function prototypes also carry `required_arity`, `variadic` (`...rest`) and
+scalar `defaults` for `def f(a = 5, ...rest)` parameters, plus `param_names`
+(named-argument matching), `has_kwargs`/`kwargs_name` (`**kw`) and
+`is_generator` (`yield`). Class methods may be `static` (called on the class,
+without `self`). Script classes may define operator overloads
+(`def operator+(o)`, stored under synthetic `@op+` names), property accessors
+(`def get x()` / `def set x(v)`, stored in the class property table) and the
+protocol methods `length`/`get`/`set`/`call`/`contains`/`iter`/`next`/
+`toString`, which the corresponding opcodes dispatch to for instances.
 
 ---
 
@@ -473,21 +491,49 @@ if (chunk) {
 
 ## 11. Build system
 
-| Tool | File | Description |
-|------|------|-------------|
-| GCC (MSYS2/MinGW) | `build.bat` | Primary Windows build. Produces `bin/spsc.exe`, `bin/spsvm.exe`, `bin/libsps.a`. |
-| make (MSYS2) | `Makefile` | Same targets, for `make` users. |
+| Tool   | File             | Description                                                                  |
+|--------|------------------|------------------------------------------------------------------------------|
+| CMake  | `CMakeLists.txt` | Canonical, portable build. Produces `build/bin/`, `build/lib/`, `build/out/sdk/`. |
+| GCC    | `build.bat`      | Thin wrapper that invokes CMake (primary Windows build).                     |
+| make   | `Makefile`       | MSYS2 make build (kept for compatibility, no longer recommended).            |
 
-Compiler flags:
+CMake usage:
+
 ```
--std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-clobbered
--static -Isrc -Iinclude
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
 ```
 
-`-Isrc` is kept for `.c` file locality (so `#include "internal/..."` in
-`src/api/` resolves via `-Iinclude`). All internal headers are under
-`include/internal/`.
+`build.bat` remains the entry point on Windows and simply calls CMake:
+
+```
+build.bat              # release build
+build.bat debug        # debug build
+```
+
+Compiler flags (CMake, mirroring build.bat / Makefile):
+
+```
+-std=c11 -static -Wall -Wextra -Wno-unused-parameter -Wno-clobbered
+Release: -O3 -march=native -fno-plt
+Debug:   -O0 -g3 -DDEBUG
+```
+
+The build produces:
+
+| File                          | Where                          | What it is                                     |
+|-------------------------------|--------------------------------|------------------------------------------------|
+| `build/bin/spsc.exe`          | build/bin/                     | the compiler                                   |
+| `build/bin/spsvm.exe`         | build/bin/                     | the virtual machine (runs the `.spc`)          |
+| `build/lib/libsps.a`          | build/lib/                     | the static library for the host                |
+| `build/bin/spl_compat_test.exe`| build/bin/                   | the test of the two SPL implementations        |
+| `build/bin/host_example.exe`  | build/bin/                     | the mini engine embedding demo                 |
+| `build/out/sdk/`              | build/out/sdk/                 | the SDK (headers, lib, example, assets)        |
+
+The SDK is staged in `build/out/sdk/` — copy it to any engine project.
 
 ---
 
 *Generated from the source tree — update when adding new files or opcodes.*
+
+idi nahuy ^_^

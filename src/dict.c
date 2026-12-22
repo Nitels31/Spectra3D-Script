@@ -24,7 +24,20 @@ static uint32_t hash_int(int64_t value) {
     return hash;
 }
 
+static uint32_t hash_number(double value) {
+    if (value == 0.0) value = 0.0; // normalize -0.0
+    uint64_t bits = 0;
+    __builtin_memcpy(&bits, &value, sizeof(bits));
+    uint32_t hash = (uint32_t)bits ^ (uint32_t)(bits >> 32);
+    hash ^= hash >> 16;
+    hash *= 0x7feb352d;
+    hash ^= hash >> 15;
+    return hash;
+}
+
 // Returns false when the key type cannot be used as a dictionary key.
+// Numbers hash by value (1 and 1.0 are the same key), strings by content,
+// everything else object-like by identity.
 static bool dict_hash_of(Value key, uint32_t* out) {
     switch (key.type) {
         case VAL_STRING:
@@ -33,8 +46,31 @@ static bool dict_hash_of(Value key, uint32_t* out) {
         case VAL_INT:
             *out = hash_int(key.as.integer);
             return true;
+        case VAL_FLOAT:
+        case VAL_FLOAT32: {
+            double d = key.as.number;
+            // integral floats share the integer hash, so 1 and 1.0 are one key
+            if (d >= -9223372036854775808.0 && d < 9223372036854775808.0 && d == (double)(int64_t)d) {
+                *out = hash_int((int64_t)d);
+            } else {
+                *out = hash_number(d);
+            }
+            return true;
+        }
         case VAL_BOOL:
-            *out = hash_int(key.as.boolean ? 1 : 0);
+            *out = hash_int(key.as.boolean ? 1 : 0) ^ 0x4b1d3f7au;
+            return true;
+        case VAL_HOSTCLASS:
+            *out = hash_int((int64_t)(uintptr_t)key.as.pointer);
+            return true;
+        case VAL_OBJECT:
+        case VAL_CLASS:
+        case VAL_CLOSURE:
+        case VAL_ITERATOR:
+        case VAL_SET:
+        case VAL_BYTES:
+        case VAL_USERDATA:
+            *out = hash_int((int64_t)(uintptr_t)key.as.obj);
             return true;
         default:
             return false;
@@ -42,16 +78,27 @@ static bool dict_hash_of(Value key, uint32_t* out) {
 }
 
 static bool dict_key_equal(Value a, Value b) {
-    if (a.type == VAL_STRING && b.type == VAL_STRING) {
+    if (value_is_number(a) && value_is_number(b)) {
         return values_equal(a, b);
     }
-    if (a.type == VAL_INT && b.type == VAL_INT) {
-        return a.as.integer == b.as.integer;
+    if (a.type != b.type) return false;
+    switch (a.type) {
+        case VAL_STRING:
+        case VAL_BOOL:
+            return values_equal(a, b);
+        case VAL_HOSTCLASS:
+            return a.as.pointer == b.as.pointer;
+        case VAL_OBJECT:
+        case VAL_CLASS:
+        case VAL_CLOSURE:
+        case VAL_ITERATOR:
+        case VAL_SET:
+        case VAL_BYTES:
+        case VAL_USERDATA:
+            return a.as.obj == b.as.obj;
+        default:
+            return false;
     }
-    if (a.type == VAL_BOOL && b.type == VAL_BOOL) {
-        return a.as.boolean == b.as.boolean;
-    }
-    return false;
 }
 
 ObjDict* dict_new(VM* vm) {

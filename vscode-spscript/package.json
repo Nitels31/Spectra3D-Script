@@ -1,10 +1,11 @@
 {
   "name": "spscript",
   "displayName": "Spectra3D Script",
-  "description": "Run, compile and debug .sps files (Spectra3D Script). Clean syntax highlighting, diagnostics and commands.",
-  "version": "2.0.0",
+  "description": "Run, compile and debug .sps files (Spectra3D Script). Clean syntax highlighting, compiler diagnostics, autocompletion and run/compile commands.",
+  "icon": "icon.ico",
+  "version": "0.1.0",
   "publisher": "spectra3d",
-  "license": "MIT",
+  "license": "Blue Oak Model License 1.0.0",
   "engines": {
     "vscode": "^1.80.0"
   },
@@ -23,7 +24,8 @@
     "onCommand:spscript.runFile",
     "onCommand:spscript.runWithArgs",
     "onCommand:spscript.compileFile",
-    "onCommand:spscript.checkFile"
+    "onCommand:spscript.checkFile",
+    "onCommand:spscript.selectCompiler"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -81,6 +83,11 @@
       {
         "command": "spscript.checkFile",
         "title": "SPScript: Check File (show the problems)"
+      },
+      {
+        "command": "spscript.selectCompiler",
+        "title": "SPScript: Select Compiler...",
+        "icon": "$(gear)"
       }
     ],
     "keybindings": [
@@ -124,6 +131,9 @@
         {
           "command": "spscript.checkFile",
           "when": "editorLangId == spscript"
+        },
+        {
+          "command": "spscript.selectCompiler"
         }
       ]
     },
@@ -133,7 +143,7 @@
         "spscript.compilerPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to `spsc` (the Spectra3D Script compiler). When empty the extension looks for `bin/spsc.exe` in the workspace folders and then falls back to `spsc` from `PATH`."
+          "markdownDescription": "Path to `spsc` (the Spectra3D Script compiler). When empty the extension searches from the active file's directory upwards (including `build/bin/spsc.exe`), then the workspace folders, then `PATH`. Use **SPScript: Select Compiler...** to pick it manually."
         },
         "spscript.outputDirectory": {
           "type": "string",

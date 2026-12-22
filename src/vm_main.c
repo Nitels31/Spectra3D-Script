@@ -59,9 +59,21 @@ int main(int argc, char** argv) {
 
     bool dump = false;
     const char* path = NULL;
+    char* script_args[512];
+    int script_argc = 0;
+    bool after_dashdash = false;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--dump") == 0) dump = true;
-        else path = argv[i];
+        if (after_dashdash) {
+            if (script_argc < 512) script_args[script_argc++] = argv[i];
+        } else if (strcmp(argv[i], "--") == 0) {
+            after_dashdash = true;
+        } else if (strcmp(argv[i], "--dump") == 0) {
+            dump = true;
+        } else if (!path) {
+            path = argv[i];
+        } else if (script_argc < 512) {
+            script_args[script_argc++] = argv[i];
+        }
     }
     if (!path) {
         usage();
@@ -72,6 +84,7 @@ int main(int argc, char** argv) {
     program_init(&program);
 
     VM* vm = vm_new(&program);
+    vm_set_script_args(vm, script_argc, script_args);
 
     if (!program_deserialize(&program, vm, path)) {
         vm_free(vm);
@@ -84,7 +97,9 @@ int main(int argc, char** argv) {
     if (dump) dump_program(&program);
     else vm_run(vm);
 
+    int status = (vm->has_error || vm->exit_code != 0) ? 1 : 0;
+    if (!dump && vm->exit_code != 0) status = vm->exit_code;
     vm_free(vm);
     program_release(&program);
-    return 0;
+    return status;
 }

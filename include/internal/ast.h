@@ -25,8 +25,10 @@ typedef enum {
     ND_IN,
     ND_CALL,
     ND_CALL_ARG,
+    ND_PYPARSE_ARG,
     ND_METHOD,
     ND_NO_EX,
+    ND_NO_E,
     ND_FIELD,
     ND_CLASS,
     ND_SWITCH,
@@ -45,7 +47,15 @@ typedef enum {
     ND_RETURN,
     ND_BREAK,
     ND_CONTINUE,
-    ND_EXPR_STMT
+    ND_THROW,
+    ND_COALESCE,
+    ND_EXPR_STMT,
+    ND_YIELD,          // right = the yielded expression (or NULL)
+    ND_KW_ARG,         // name = argument name, right = its expression
+    ND_COMPREHENSION,  // left = element expression, children = ND_COMP_CLAUSE
+    ND_DICT_COMP,      // left = key expr, right = value expr, children = clauses
+    ND_COMP_CLAUSE,    // left = loop pattern, right = iterable, then_branch = optional condition
+    ND_UNPACK_DECL     // var pattern declaration: left = pattern, right = initializer
 } NodeType;
 
 typedef struct Node Node;
@@ -69,6 +79,11 @@ struct Node {
     int        value_type;  // declared type for ND_TYPED_DECL (-1 = none)
 
     bool       is_mutable;  // var (true) or let (false)
+    bool       is_static;   // a "static def" method of a class
+    bool       is_rest;     // a "...name" variadic parameter
+    bool       is_kwargs;   // a "**name" keyword collector parameter
+    bool       is_optional; // a "?." optional-chain link
+    bool       is_prefix;   // a prefix ++x/--x (postfix has it false)
 
     int64_t    int_val;
     double     float_val;

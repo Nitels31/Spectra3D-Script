@@ -29,4 +29,4 @@ print(len(now()) == 19);
 print(sqrt(16.0), floor(3.7), ceil(3.2), round(3.5));
 print(pow(2.0, 10.0));
 print(random() >= 0.0 and random() < 1.0);
-print(random_range(1, 6) >= 1);
+print(random.range(1, 6) >= 1);

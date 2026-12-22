@@ -1,0 +1,4 @@
+tests\32_cyclic_a.sps:2: error: unsupported operand types for '+'
+  in <module> (line 2)
+  in <module> (line 1)
+  in <module> (line 1)

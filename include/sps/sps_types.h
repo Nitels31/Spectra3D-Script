@@ -26,7 +26,10 @@ typedef enum {
     SPS_OBJECT,   // an instance of a class of the language
     SPS_CLASS,    // a class of the language
     SPS_USERDATA, // an object of the host (the engine)
-    SPS_FUNCTION
+    SPS_FUNCTION,
+    SPS_SET,
+    SPS_BYTES,
+    SPS_ITERATOR
 } SpsType;
 
 // A value of the language.

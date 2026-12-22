@@ -1,18 +1,19 @@
 const vscode = require('vscode');
 
 const KEYWORDS = [
-    'let', 'var', 'def', 'class', 'struct', 'enum', 'namespace',
+    'let', 'var', 'def', 'class', 'struct', 'extends', 'static',
+    'switch', 'case', 'default', 'try', 'catch', 'finally', 'throw',
+    'enum', 'import', 'as', 'lazy',
     'if', 'elif', 'else', 'while', 'for', 'in', 'break', 'continue',
-    'return', 'try', 'catch', 'throw', 'import', 'from', 'as',
-    'true', 'false', 'nil', 'null', 'undefined', 'and', 'or', 'not'
+    'return', 'yield', 'true', 'false', 'nil', 'and', 'or', 'not', 'self'
 ];
 
 const TYPES = [
-    'int', 'float', 'double', 'str', 'string', 'bool', 'list', 'dict',
-    'vec3', 'color', 'void', 'any', 'Vec3', 'Color', 'Vector3',
-    'Matrix4', 'Quaternion', 'Entity', 'Scene', 'Camera', 'Light',
-    'Rigidbody', 'Collider', 'Trigger', 'AudioSource', 'AudioListener',
-    'Label', 'Button', 'Panel', 'Image', 'Shader', 'Material'
+    'int', 'float', 'double', 'str', 'string', 'bool', 'list', 'dict', 'set', 'bytes',
+    'void', 'any', 'Vec3', 'Color', 'Vector3', 'Matrix4', 'Quaternion',
+    'Entity', 'Scene', 'Camera', 'Light', 'Rigidbody', 'Collider',
+    'AudioSource', 'AudioListener', 'Label', 'Button', 'Panel', 'Image',
+    'Shader', 'Material', 'Trigger'
 ];
 
 const BUILTINS = [
@@ -29,7 +30,35 @@ const BUILTINS = [
     'lerp', 'moveTowards', 'wrap', 'sign', 'repeat', 'shuffle', 'randomPoint',
     'showMessage', 'log', 'logWarning', 'logError', 'quit',
     'resultOk', 'resultError', 'isOk', 'isError', 'unwrap', 'unwrapOr',
-    'callFunction'
+    'callFunction',
+    'zip', 'unique', 'flatten', 'sortBy', 'merge', 'deepCopy', 'first', 'last',
+    'take', 'skip', 'indexOf', 'toHex', 'toBinary', 'toFixed', 'padStart',
+    'padEnd', 'charCode', 'fromCharCode', 'assert', 'assertEqual',
+    'regex', 'regexMatch', 'regexTest', 'regexSearch', 'regexReplace',
+    'regexSplit', 'regexGroupCount',
+    'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'exp', 'exp2', 'log',
+    'log10', 'log2', 'gcd', 'lcm', 'is_prime', 'factorial', 'mean', 'median',
+    'tau', 'inf', 'nan', 'pi', 'e', 'format',
+    'force', 'thrust', 'velocity', 'calc_time', 'distance', 'acceleration',
+    'circle_area', 'circle_circumference', 'sphere_volume',
+    'sphere_surface_area', 'cube_volume', 'cube_surface_area',
+    'rectangle_area', 'triangle_area', 'cylinder_volume',
+    'cylinder_surface_area',
+    'printBox', 'printBanner', 'printTable', 'printProgressBar', 'printTree',
+    'printChart', 'gui_window', 'gui_button', 'gui_label', 'gui_input',
+    'gui_show', 'gui_poll', 'gui_close', 'printRed', 'printGreen',
+    'printYellow', 'printBlue', 'printCyan', 'printMagenta', 'printBold',
+    'printColored',
+    'clamp', 'invLerp', 'remap', 'smoothstep', 'pingPong', 'fract', 'degToRad',
+    'radToDeg', 'angleLerp', 'moveTowardsAngle', 'randfRange', 'randChoice',
+    'noise2', 'fbm2',
+    'enumerate', 'any', 'all', 'reversed', 'sorted', 'minBy', 'maxBy',
+    'groupBy', 'countBy',
+    'loadJson', 'saveJson', 'readLines', 'pathJoin', 'pathDir', 'pathName',
+    'pathExt', 'isDir', 'cwd', 'listFilesRecursive', 'hash',
+    'base64Encode', 'base64Decode', 'hexEncode', 'hexDecode',
+    'next', 'set', 'bytes', 'readBytes', 'writeBytes', 'appendBytes',
+    'exit', 'getenv', 'seed'
 ];
 
 const ENGINE_API = [
@@ -37,14 +66,15 @@ const ENGINE_API = [
     'gamepadDown', 'gamepadAxis', 'deltaTime', 'frame', 'wait',
     'playSound', 'stopSound', 'playMusic', 'stopMusic', 'soundPlaying', 'setVolume',
     'loadModel', 'loadTexture', 'loadMaterial', 'loadScene', 'loadFont',
-    'vec3.add', 'vec3.sub', 'vec3.mul', 'vec3.dot', 'vec3.cross',
-    'vec3.length', 'vec3.normalize', 'vec3.lerp', 'distance', 'clamp',
+    'distance', 'clamp',
     'on', 'off', 'emit', 'after', 'every', 'cancelTimer',
     'raycast', 'applyImpulse', 'setGravity', 'getGravity',
     'createEntity', 'clone', 'setParent', 'findByTag', 'findAllByTag',
     'screenToWorld', 'worldToScreen', 'setCursorVisible',
     'playAnimation', 'stopAnimation', 'emitParticles', 'setTimeScale',
     'pauseGame', 'resumeGame', 'getFPS', 'platform',
+    'vec3.add', 'vec3.sub', 'vec3.mul', 'vec3.dot', 'vec3.cross',
+    'vec3.length', 'vec3.normalize', 'vec3.lerp',
     'quatFromEuler', 'quatMultiply', 'quatRotate', 'quatSlerp',
     'mat4Translation', 'mat4Scaling', 'mat4Rotation', 'mat4Perspective',
     'mat4Multiply', 'mat4Transform'
@@ -57,15 +87,19 @@ const ENGINE_CLASSES = [
 ];
 
 const STRING_METHODS = [
-    'upper', 'lower', 'strip', 'split', 'replace', 'find', 'startswith',
-    'endswith', 'contains', 'count', 'isdigit', 'isalpha', 'isspace', 'join'
+    'upper', 'format', 'lower', 'strip', 'split', 'replace', 'find',
+    'startswith', 'endswith', 'contains', 'count', 'isdigit', 'isalpha',
+    'isspace', 'color', 'colour', 'length'
 ];
 
 const LIST_METHODS = [
-    'append', 'pop', 'insert', 'remove', 'index', 'reverse', 'sort', 'clear'
+    'append', 'pop', 'insert', 'remove', 'index', 'count', 'contains',
+    'reverse', 'sort', 'clear', 'join', 'length'
 ];
 
-const DICT_METHODS = ['get', 'has', 'keys', 'values', 'items'];
+const DICT_METHODS = ['get', 'has', 'remove', 'keys', 'values', 'items', 'clear', 'length'];
+
+const NUMBER_METHODS = ['color', 'colour'];
 
 function createCompletionItem(label, kind, detail) {
     const item = new vscode.CompletionItem(label, kind);
@@ -89,6 +123,9 @@ function provideCompletions(document, position) {
             items.push(createCompletionItem(m, vscode.CompletionItemKind.Method));
         }
         for (const m of DICT_METHODS) {
+            items.push(createCompletionItem(m, vscode.CompletionItemKind.Method));
+        }
+        for (const m of NUMBER_METHODS) {
             items.push(createCompletionItem(m, vscode.CompletionItemKind.Method));
         }
         for (const cls of ENGINE_CLASSES) {

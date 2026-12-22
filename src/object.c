@@ -83,6 +83,38 @@ void list_push(VM* vm, ObjList* list, Value value) {
     list->items[list->count++] = value;
 }
 
+ObjSet* set_new(VM* vm) {
+    ObjSet* set = (ObjSet*)mem_alloc(&vm->mem, sizeof(ObjSet));
+    set->obj.type = OBJ_SET;
+    set->obj.next = vm->objects;
+    vm->objects = &set->obj;
+    set->dict = dict_new(vm);
+    mem_account(vm, sizeof(ObjSet));
+    return set;
+}
+
+bool set_contains(ObjSet* set, Value value) {
+    return dict_get(set->dict, value, NULL);
+}
+
+bool set_add(VM* vm, ObjSet* set, Value value) {
+    if (dict_get(set->dict, value, NULL)) return false;
+    dict_set(vm, set->dict, value, value_nil());
+    return true;
+}
+
+ObjBytes* bytes_new(VM* vm, const void* data, uint32_t len) {
+    ObjBytes* bytes = (ObjBytes*)mem_alloc(&vm->mem, sizeof(ObjBytes) + len);
+    bytes->obj.type = OBJ_BYTES;
+    bytes->obj.next = vm->objects;
+    vm->objects = &bytes->obj;
+    bytes->len = len;
+    if (len && data) memcpy(bytes->data, data, len);
+    else if (len) memset(bytes->data, 0, len);
+    mem_account(vm, sizeof(ObjBytes) + len);
+    return bytes;
+}
+
 // ------------------------------------------------------------------
 // closures
 // ------------------------------------------------------------------
@@ -120,6 +152,11 @@ static void free_object(VM* vm, Obj* obj) {
         free(klass->field_names);
         free(klass->method_names);
         free(klass->methods);
+        free(klass->method_static);
+        for (uint32_t i = 0; i < klass->prop_count; i++) free(klass->prop_names[i]);
+        free(klass->prop_names);
+        free(klass->prop_getters);
+        free(klass->prop_setters);
         mem_free(&vm->mem, klass->name);
     } else if (obj->type == OBJ_INSTANCE) {
         ObjInstance* instance = (ObjInstance*)obj;
@@ -260,7 +297,12 @@ ObjClass* class_new(VM* vm, const char* name, bool is_struct) {
     klass->method_count = 0;
     klass->method_names = NULL;
     klass->methods = NULL;
+    klass->method_static = NULL;
     klass->init = NULL;
+    klass->prop_count = 0;
+    klass->prop_names = NULL;
+    klass->prop_getters = NULL;
+    klass->prop_setters = NULL;
     mem_account(vm, sizeof(ObjClass));
     return klass;
 }
@@ -294,6 +336,13 @@ int class_find_method(ObjClass* klass, const char* name) {
     return -1;
 }
 
+int class_find_property(ObjClass* klass, const char* name) {
+    for (uint32_t i = 0; i < klass->prop_count; i++) {
+        if (strcmp(klass->prop_names[i], name) == 0) return (int)i;
+    }
+    return -1;
+}
+
 ObjInstance* instance_copy(VM* vm, ObjInstance* source) {
     ObjInstance* copy = instance_new(vm, source->klass);
     for (uint32_t i = 0; i < source->field_count; i++) {
@@ -307,12 +356,21 @@ ObjInstance* instance_copy(VM* vm, ObjInstance* source) {
 // ------------------------------------------------------------------
 
 ObjIterator* iterator_new(VM* vm, Value target) {
+    // validate before allocating/linking anything: this error may longjmp
+    // straight to a try handler, so nothing may be half-registered
+    if (target.type != VAL_LIST && target.type != VAL_STRING && target.type != VAL_DICT &&
+        target.type != VAL_SET && target.type != VAL_BYTES) {
+        vm_runtime_error(vm, 0, "type '%s' is not iterable", value_type_name(target.type));
+        return NULL; // unreachable unless the error handler returns
+    }
+
     ObjIterator* iter = (ObjIterator*)mem_alloc(&vm->mem, sizeof(ObjIterator));
     iter->obj.type = OBJ_ITERATOR;
     iter->obj.next = vm->objects;
     vm->objects = &iter->obj;
     iter->index = 0;
     iter->keys = NULL;
+    iter->pair_mode = false;
     iter->target = target;
 
     switch (target.type) {
@@ -337,11 +395,47 @@ ObjIterator* iterator_new(VM* vm, Value target) {
             iter->count = keys->count;
             break;
         }
+        case VAL_SET: {
+            iter->kind = ITER_DICT;
+            ObjSet* set = (ObjSet*)target.as.obj;
+            ObjList* keys = list_new(vm);
+            for (uint32_t i = 0; i < set->dict->capacity; i++) {
+                if (set->dict->entries[i].state == 1) {
+                    list_push(vm, keys, set->dict->entries[i].key);
+                }
+            }
+            iter->keys = keys;
+            iter->count = keys->count;
+            break;
+        }
+        case VAL_BYTES: {
+            ObjBytes* bytes = (ObjBytes*)target.as.obj;
+            ObjList* ints = list_new(vm);
+            for (uint32_t i = 0; i < bytes->len; i++) list_push(vm, ints, value_int(bytes->data[i]));
+            iter->kind = ITER_LIST;
+            iter->target = value_obj(&ints->obj);
+            iter->count = bytes->len;
+            break;
+        }
         default:
-            free(iter);
-            vm_runtime_error(vm, 0, "value is not iterable");
+            // unreachable: the type was validated above
             return NULL;
     }
+    mem_account(vm, sizeof(ObjIterator));
+    return iter;
+}
+
+ObjIterator* iterator_new_instance(VM* vm, Value target) {
+    ObjIterator* iter = (ObjIterator*)mem_alloc(&vm->mem, sizeof(ObjIterator));
+    iter->obj.type = OBJ_ITERATOR;
+    iter->obj.next = vm->objects;
+    vm->objects = &iter->obj;
+    iter->kind = ITER_INSTANCE;
+    iter->index = 0;
+    iter->keys = NULL;
+    iter->pair_mode = false;
+    iter->target = target;
+    iter->count = 0;
     mem_account(vm, sizeof(ObjIterator));
     return iter;
 }
@@ -361,6 +455,9 @@ const char* value_type_name(ValueType type) {
         case VAL_OBJECT:  return "object";
         case VAL_CLASS:   return "class";
         case VAL_CLOSURE: return "fn";
+        case VAL_SET:     return "set";
+        case VAL_BYTES:   return "bytes";
+        case VAL_ITERATOR: return "iterator";
         case VAL_NATIVE:  return "fn";
     }
     return "?";
@@ -378,7 +475,9 @@ bool type_from_name(const char* name, int length, ValueType* out) {
         { "string", VAL_STRING },
         { "bool", VAL_BOOL },
         { "list", VAL_LIST },
-        { "dict", VAL_DICT }
+        { "dict", VAL_DICT },
+        { "set", VAL_SET },
+        { "bytes", VAL_BYTES }
     };
     for (size_t i = 0; i < sizeof(TYPES) / sizeof(TYPES[0]); i++) {
         if ((int)strlen(TYPES[i].name) == length &&
@@ -424,6 +523,38 @@ bool values_equal(Value a, Value b) {
     if (a.type == VAL_NIL && b.type == VAL_NIL) return true;
     if (a.type == VAL_NATIVE && b.type == VAL_NATIVE) return a.as.native == b.as.native;
     if (a.type == VAL_CLOSURE && b.type == VAL_CLOSURE) return a.as.obj == b.as.obj;
+    if (a.type == VAL_ITERATOR && b.type == VAL_ITERATOR) return a.as.obj == b.as.obj;
+    if (a.type == VAL_OBJECT && b.type == VAL_OBJECT) {
+        ObjInstance* x = (ObjInstance*)a.as.obj;
+        ObjInstance* y = (ObjInstance*)b.as.obj;
+        if (x == y) return true; // identity: the same instance is equal to itself
+        // a struct compares by value; a class by identity (handled above)
+        if (x->klass == y->klass && x->klass->is_struct) {
+            for (uint32_t i = 0; i < x->field_count; i++) {
+                if (!values_equal(x->fields[i], y->fields[i])) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+    if (a.type == VAL_USERDATA && b.type == VAL_USERDATA) return a.as.obj == b.as.obj;
+    if (a.type == VAL_HOSTCLASS && b.type == VAL_HOSTCLASS) return a.as.pointer == b.as.pointer;
+    if (a.type == VAL_CLASS && b.type == VAL_CLASS) return a.as.obj == b.as.obj;
+    if (a.type == VAL_BYTES && b.type == VAL_BYTES) {
+        ObjBytes* x = (ObjBytes*)a.as.obj;
+        ObjBytes* y = (ObjBytes*)b.as.obj;
+        return x->len == y->len && (x->len == 0 || memcmp(x->data, y->data, x->len) == 0);
+    }
+    if (a.type == VAL_SET && b.type == VAL_SET) {
+        ObjSet* x = (ObjSet*)a.as.obj;
+        ObjSet* y = (ObjSet*)b.as.obj;
+        if (x->dict->count != y->dict->count) return false;
+        for (uint32_t i = 0; i < x->dict->capacity; i++) {
+            if (x->dict->entries[i].state != 1) continue;
+            if (!dict_get(y->dict, x->dict->entries[i].key, NULL)) return false;
+        }
+        return true;
+    }
     return false;
 }
 
@@ -463,8 +594,11 @@ bool values_compare(Value a, Value b, int* result) {
 // without scientific 'e' shortening
 static void format_double(char* buffer, size_t size, double value, bool no_e) {
     if (no_e) {
-        snprintf(buffer, size, "%.17f", value);
-        // trim trailing zeros after the decimal point, keep at least one digit
+        // pick the smallest fixed-point precision that round-trips, then trim zeros
+        for (int precision = 6; precision <= 17; precision++) {
+            snprintf(buffer, size, "%.*f", precision, value);
+            if (strtod(buffer, NULL) == value) break;
+        }
         char* dot = strchr(buffer, '.');
         if (dot) {
             char* p = buffer + strlen(buffer);
@@ -600,10 +734,60 @@ void value_write(VM* vm, FILE* out, Value value) {
         case VAL_NATIVE:
             fputs("<native fn>", out);
             break;
+        case VAL_ITERATOR:
+            fputs("<iterator>", out);
+            break;
+        case VAL_SET: {
+            ObjSet* set = (ObjSet*)value.as.obj;
+            fputc('{', out);
+            bool first = true;
+            for (uint32_t i = 0; i < set->dict->capacity; i++) {
+                if (set->dict->entries[i].state != 1) continue;
+                if (!first) fputs(", ", out);
+                first = false;
+                value_write(vm, out, set->dict->entries[i].key);
+            }
+            fputc('}', out);
+            break;
+        }
+        case VAL_BYTES: {
+            ObjBytes* bytes = (ObjBytes*)value.as.obj;
+            fputs("b\"", out);
+            for (uint32_t i = 0; i < bytes->len; i++) {
+                unsigned char c = bytes->data[i];
+                if (c == '"' || c == '\\') fprintf(out, "\\%c", c);
+                else if (c == '\n') fputs("\\n", out);
+                else if (c == '\r') fputs("\\r", out);
+                else if (c == '\t') fputs("\\t", out);
+                else if (c >= 32 && c < 127) fputc(c, out);
+                else fprintf(out, "\\x%02x", c);
+            }
+            fputc('"', out);
+            break;
+        }
     }
 }
 
 ObjString* string_from_value(VM* vm, Value value) {
+    if (value.type == VAL_OBJECT && vm->tostring_depth == 0 &&
+        vm_has_method(vm, value, "toString")) {
+        // a custom textual representation wins over the default field dump;
+        // the depth guard keeps a toString() that returns/converts instances
+        // (including itself) from recursing forever
+        vm->tostring_depth++;
+        Value out;
+        bool ok = vm_call_method(vm, value, "toString", 0, NULL, &out);
+        if (ok && out.type == VAL_STRING) {
+            vm->tostring_depth--;
+            return (ObjString*)out.as.obj;
+        }
+        if (ok) {
+            ObjString* result = string_from_value(vm, out);
+            vm->tostring_depth--;
+            return result;
+        }
+        vm->tostring_depth--;
+    }
     if (value.type == VAL_STRING) {
         ObjString* str = (ObjString*)value.as.obj;
         return string_new(vm, str->chars, str->len);
@@ -701,6 +885,60 @@ ObjString* string_from_value(VM* vm, Value value) {
         case VAL_NATIVE:
             length = (size_t)snprintf(buffer, sizeof(buffer), "<native fn>");
             break;
+        case VAL_ITERATOR:
+            length = (size_t)snprintf(buffer, sizeof(buffer), "<iterator>");
+            break;
+        case VAL_SET: {
+            ObjSet* set = (ObjSet*)value.as.obj;
+            size_t cap = 64;
+            char* text = (char*)malloc(cap);
+            if (!text) break;
+            size_t pos = 0;
+            text[pos++] = '{';
+            bool first = true;
+            for (uint32_t i = 0; i < set->dict->capacity; i++) {
+                if (set->dict->entries[i].state != 1) continue;
+                ObjString* item = string_from_value(vm, set->dict->entries[i].key);
+                size_t need = pos + item->len + 3;
+                if (need > cap) {
+                    while (cap < need) cap *= 2;
+                    text = (char*)realloc(text, cap);
+                    if (!text) return string_new(vm, "{...}", 5);
+                }
+                if (!first) { text[pos++] = ','; text[pos++] = ' '; }
+                first = false;
+                memcpy(text + pos, item->chars, item->len);
+                pos += item->len;
+            }
+            text[pos++] = '}';
+            ObjString* result = string_new(vm, text, pos);
+            free(text);
+            return result;
+        }
+        case VAL_BYTES: {
+            ObjBytes* bytes = (ObjBytes*)value.as.obj;
+            size_t cap = (size_t)bytes->len * 4 + 4;
+            char* text = (char*)malloc(cap);
+            if (!text) break;
+            size_t pos = 0;
+            text[pos++] = 'b';
+            text[pos++] = '"';
+            for (uint32_t i = 0; i < bytes->len; i++) {
+                unsigned char c = bytes->data[i];
+                if (c == '"' || c == '\\') {
+                    text[pos++] = '\\';
+                    text[pos++] = (char)c;
+                } else if (c == '\n') { text[pos++] = '\\'; text[pos++] = 'n'; }
+                else if (c == '\r') { text[pos++] = '\\'; text[pos++] = 'r'; }
+                else if (c == '\t') { text[pos++] = '\\'; text[pos++] = 't'; }
+                else if (c >= 32 && c < 127) text[pos++] = (char)c;
+                else pos += (size_t)snprintf(text + pos, cap - pos, "\\x%02x", c);
+            }
+            text[pos++] = '"';
+            ObjString* result = string_new(vm, text, pos);
+            free(text);
+            return result;
+        }
         default:
             length = 0;
             break;

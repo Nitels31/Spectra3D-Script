@@ -129,7 +129,7 @@ effect.volume = 0.8
 effect.bus = "effects"
 
 // --- the events of the game ---
-on("coin_taken", "on_coin_taken")
+on("coin_taken", def(entity) { log("the event is fired:", entity.name) })
 on("enemy_spawned", "on_enemy")
 
 // --- the input actions ---
@@ -143,8 +143,16 @@ def on_start() {
     log("the player is at", player.position)
     log("the action jump is bound to", actionKey("jump"))
 
-    // the timers of the script
-    after(0.5, "on_timer")
+    // the trigger handler as a closure (replaces the "on_coin" name above)
+    zone.onEnter = def(entity) {
+        log("the coin is taken:", entity.name)
+        label.text = "Coins: 1"
+        stopSound("jump.wav")
+        emit("coin_taken", entity)
+    }
+
+    // the timers of the script: a closure or the name of a function
+    after(0.5, def() { log("the timer is fired") })
     every(1.0, "on_tick")
 
     // the ray: the coin is straight ahead

@@ -18,6 +18,7 @@ typedef enum {
     TK_LET,
     TK_VAR,
     TK_DEF,
+    TK_STATIC,
     TK_CLASS,
     TK_STRUCT,
     TK_EXTENDS,
@@ -27,6 +28,9 @@ typedef enum {
     TK_DEFAULT,
     TK_TRY,
     TK_CATCH,
+    TK_FINALLY,
+    TK_THROW,
+    TK_ENUM,
     TK_IMPORT,
     TK_AS,
     TK_IF,
@@ -38,12 +42,17 @@ typedef enum {
     TK_BREAK,
     TK_CONTINUE,
     TK_RETURN,
+    TK_YIELD,
     TK_TRUE,
     TK_FALSE,
     TK_NIL,
     TK_AND,
     TK_OR,
     TK_NOT,
+
+    // pyparse modes
+    TK_FILE,
+    TK_LIB,
 
     // punctuation
     TK_LPAREN,
@@ -76,6 +85,16 @@ typedef enum {
     TK_STAR_EQ,
     TK_SLASH_EQ,
     TK_PERCENT_EQ,
+    TK_AMP_EQ,
+    TK_PIPE_EQ,
+    TK_CARET_EQ,
+    TK_SHL_EQ,
+    TK_SHR_EQ,
+    TK_POW_EQ,
+    TK_INC,
+    TK_DEC,
+    TK_ARROW,
+    TK_DASH_DOLLAR,
     TK_AMP,
     TK_PIPE,
     TK_CARET,
@@ -84,6 +103,9 @@ typedef enum {
     TK_SHR,
     TK_AND_AND,
     TK_OR_OR,
+    TK_COALESCE,
+    TK_OPT_DOT,
+    TK_ELLIPSIS,
     TK_BANG,
     TK_POW
 } TokenType;
@@ -103,8 +125,9 @@ typedef struct {
     const char* source;
     const char* current;
     int         line;
-    size_t      line_start; // the position of the beginning of the line
+    size_t      line_start;
     MemSystem*      mem;
+    bool        had_error;  // set by lexer_error; lexer_next returns TK_EOF after
 } Lexer;
 
 void  lexer_init(Lexer* lexer, const char* source, MemSystem* mem);

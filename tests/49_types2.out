@@ -1,0 +1,35 @@
+2 true true false
+true false 3
+true false
+[enemy, npc]
+[1, 2, 3, 4] [2, 3] [1]
+[1, 2, 3, 4]
+true true
+npc
+enemy
+set {9}
+0 {}
+one
+hero
+7
+bytes true
+b"hi" 2 104 105
+Hi
+b"AB" b"\x00\x00\x00"
+ABCD true
+false true
+BC DCBA
+120
+121
+true
+4 255 true
+true
+ff10 true
+aGk= true
+z
+Chase 2.5 player
+idle
+chase 2.5
+attack player
+fast chase
+[Dead]

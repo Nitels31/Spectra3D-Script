@@ -67,6 +67,41 @@ static std::string text_of(SpsValue value) {
     return std::string(sps_value_to_text(g_context, value));
 }
 
+// Script callbacks: a handler may be a closure value (stored heap-allocated
+// here) or the name of a global function (the historical form). Both work
+// everywhere a handler is accepted: timers, events, triggers, widgets.
+static void* store_callable(SpsValue value) {
+    return new SpsValue(value);
+}
+
+static void release_callable(void* slot) {
+    delete (SpsValue*)slot;
+}
+
+static SpsValue resolve_callback(const std::string& name, void* callback) {
+    if (callback) return *(SpsValue*)callback;
+    if (name.empty()) return sps_nil();
+    return sps_context_get_global(g_context, name.c_str());
+}
+
+static void set_callback_property(std::string& name, void*& slot, SpsValue value) {
+    release_callable(slot);
+    slot = nullptr;
+    if (value.type == SPS_FUNCTION) {
+        slot = store_callable(value);
+        name.clear();
+    } else {
+        name = text_of(value);
+    }
+}
+
+static SpsValue get_callback_property(const std::string& name, void* slot) {
+    if (slot) return *(SpsValue*)slot;
+    return sps_string(name.c_str());
+}
+
+static std::map<std::string, std::vector<SpsValue>> g_callable_handlers;
+
 // ------------------------------------------------------------------
 // the classes of the engine
 // ------------------------------------------------------------------
@@ -615,28 +650,30 @@ static SpsValue trigger_get_on_enter(SpsContext* context, SpsValue object, void*
     (void)context;
     (void)user;
     engine::Trigger* trigger = (engine::Trigger*)sps_value_to_userdata(object);
-    return sps_string(trigger ? trigger->onEnter.c_str() : "");
+    if (!trigger) return sps_string("");
+    return get_callback_property(trigger->onEnter, trigger->onEnterCallback);
 }
 
 static void trigger_set_on_enter(SpsContext* context, SpsValue object, SpsValue value, void* user) {
     (void)context;
     (void)user;
     engine::Trigger* trigger = (engine::Trigger*)sps_value_to_userdata(object);
-    if (trigger) trigger->onEnter = text_of(value);
+    if (trigger) set_callback_property(trigger->onEnter, trigger->onEnterCallback, value);
 }
 
 static SpsValue trigger_get_on_exit(SpsContext* context, SpsValue object, void* user) {
     (void)context;
     (void)user;
     engine::Trigger* trigger = (engine::Trigger*)sps_value_to_userdata(object);
-    return sps_string(trigger ? trigger->onExit.c_str() : "");
+    if (!trigger) return sps_string("");
+    return get_callback_property(trigger->onExit, trigger->onExitCallback);
 }
 
 static void trigger_set_on_exit(SpsContext* context, SpsValue object, SpsValue value, void* user) {
     (void)context;
     (void)user;
     engine::Trigger* trigger = (engine::Trigger*)sps_value_to_userdata(object);
-    if (trigger) trigger->onExit = text_of(value);
+    if (trigger) set_callback_property(trigger->onExit, trigger->onExitCallback, value);
 }
 
 // ------------------------------------------------------------------
@@ -983,14 +1020,15 @@ static SpsValue button_get_on_click(SpsContext* context, SpsValue object, void* 
     (void)context;
     (void)user;
     engine::Button* button = (engine::Button*)sps_value_to_userdata(object);
-    return sps_string(button ? button->onClick.c_str() : "");
+    if (!button) return sps_string("");
+    return get_callback_property(button->onClick, button->onClickCallback);
 }
 
 static void button_set_on_click(SpsContext* context, SpsValue object, SpsValue value, void* user) {
     (void)context;
     (void)user;
     engine::Button* button = (engine::Button*)sps_value_to_userdata(object);
-    if (button) button->onClick = text_of(value);
+    if (button) set_callback_property(button->onClick, button->onClickCallback, value);
 }
 
 // ------------------------------------------------------------------
@@ -1990,14 +2028,15 @@ static SpsValue panel_get_on_hover(SpsContext* context, SpsValue object, void* u
     (void)context;
     (void)user;
     engine::Panel* panel = (engine::Panel*)sps_value_to_userdata(object);
-    return sps_string(panel ? panel->onHover.c_str() : "");
+    if (!panel) return sps_string("");
+    return get_callback_property(panel->onHover, panel->onHoverCallback);
 }
 
 static void panel_set_on_hover(SpsContext* context, SpsValue object, SpsValue value, void* user) {
     (void)context;
     (void)user;
     engine::Panel* panel = (engine::Panel*)sps_value_to_userdata(object);
-    if (panel) panel->onHover = text_of(value);
+    if (panel) set_callback_property(panel->onHover, panel->onHoverCallback, value);
 }
 
 static SpsValue image_constructor(SpsContext* context, int argc, const SpsValue* args, void* user) {
@@ -2519,7 +2558,11 @@ static SpsValue native_on(SpsContext* context, int argc, const SpsValue* args, v
     (void)context;
     (void)user;
     if (argc < 2) return sps_nil();
-    g_engine.on(text_of(args[0]), text_of(args[1]));
+    if (args[1].type == SPS_FUNCTION) {
+        g_callable_handlers[text_of(args[0])].push_back(args[1]);
+    } else {
+        g_engine.on(text_of(args[0]), text_of(args[1]));
+    }
     return sps_nil();
 }
 
@@ -2527,6 +2570,19 @@ static SpsValue native_off(SpsContext* context, int argc, const SpsValue* args, 
     (void)context;
     (void)user;
     if (argc < 2) return sps_nil();
+    if (args[1].type == SPS_FUNCTION) {
+        auto found = g_callable_handlers.find(text_of(args[0]));
+        if (found != g_callable_handlers.end()) {
+            std::vector<SpsValue>& list = found->second;
+            for (size_t i = 0; i < list.size(); i++) {
+                if (list[i].as.pointer == args[1].as.pointer) {
+                    list.erase(list.begin() + (long)i);
+                    return sps_nil();
+                }
+            }
+        }
+        return sps_nil();
+    }
     g_engine.off(text_of(args[0]), text_of(args[1]));
     return sps_nil();
 }
@@ -2538,6 +2594,11 @@ static SpsValue native_emit(SpsContext* context, int argc, const SpsValue* args,
     const std::string event = text_of(args[0]);
     SpsValue value = argc > 1 ? args[1] : sps_nil();
 
+    const std::vector<SpsValue> callable = g_callable_handlers[event];
+    for (const SpsValue& hook : callable) {
+        SpsValue result;
+        sps_call(context, hook, 1, &value, &result);
+    }
     for (const std::string& function : g_engine.listeners(event)) {
         SpsValue hook = sps_context_get_global(context, function.c_str());
         if (hook.type != SPS_FUNCTION) continue;
@@ -2547,18 +2608,29 @@ static SpsValue native_emit(SpsContext* context, int argc, const SpsValue* args,
     return sps_nil();
 }
 
+static int add_script_timer(SpsValue handler, double seconds, bool repeat) {
+    const bool is_callable = handler.type == SPS_FUNCTION;
+    int id = g_engine.add_timer(is_callable ? std::string("") : text_of(handler), seconds, repeat);
+    if (is_callable) {
+        for (engine::Timer& timer : g_engine.timers_) {
+            if (timer.id == id) timer.callback = store_callable(handler);
+        }
+    }
+    return id;
+}
+
 static SpsValue native_after(SpsContext* context, int argc, const SpsValue* args, void* user) {
     (void)context;
     (void)user;
     if (argc < 2) return sps_int(0);
-    return sps_int(g_engine.add_timer(text_of(args[1]), sps_value_to_float(args[0]), false));
+    return sps_int(add_script_timer(args[1], sps_value_to_float(args[0]), false));
 }
 
 static SpsValue native_every(SpsContext* context, int argc, const SpsValue* args, void* user) {
     (void)context;
     (void)user;
     if (argc < 2) return sps_int(0);
-    return sps_int(g_engine.add_timer(text_of(args[1]), sps_value_to_float(args[0]), true));
+    return sps_int(add_script_timer(args[1], sps_value_to_float(args[0]), true));
 }
 
 static SpsValue native_cancel_timer(SpsContext* context, int argc, const SpsValue* args, void* user) {
@@ -2599,7 +2671,6 @@ static SpsValue native_raycast(SpsContext* context, int argc, const SpsValue* ar
     engine::RaycastHit hit = g_engine.raycast(origin, direction, distance, mask);
     if (!hit.entity) return sps_nil();
 
-    SpsValue result = sps_value_list(context, 0, nullptr);
     SpsValue entity = sps_host_class_new_object(g_entity_class, hit.entity);
     SpsValue point = make_vec3(hit.point);
     SpsValue normal = make_vec3(hit.normal);
@@ -2894,12 +2965,6 @@ static SpsValue native_repeat(SpsContext* context, int argc, const SpsValue* arg
     return sps_float(value - length * std::floor(value / length));
 }
 
-static SpsValue native_shuffle(SpsContext* context, int argc, const SpsValue* args, void* user) {
-    (void)user;
-    if (argc < 1 || sps_value_type(args[0]) != SPS_LIST) return sps_nil();
-    return args[0];
-}
-
 static SpsValue native_random_point(SpsContext* context, int argc, const SpsValue* args, void* user) {
     (void)context;
     (void)user;
@@ -2936,28 +3001,31 @@ static void run_frame() {
             continue;
         }
         const std::string function = it->function;
+        void* callback = it->callback;
+        const bool repeat = it->repeat;
         if (it->repeat) {
             it->remaining = it->interval;
             ++it;
         } else {
             it = g_engine.timers_.erase(it);
         }
-        SpsValue hook = sps_context_get_global(g_context, function.c_str());
+        SpsValue hook = resolve_callback(function, callback);
         if (hook.type == SPS_FUNCTION) {
             SpsValue result;
             sps_call(g_context, hook, 0, nullptr, &result);
         }
+        if (!repeat && callback) release_callable(callback);
     }
 }
 
 // The engine checks the widgets of the interface and calls the script.
 static void check_widgets() {
     for (engine::Panel& panel : g_engine.panels_) {
-        if (panel.onHover.empty()) continue;
+        if (panel.onHover.empty() && !panel.onHoverCallback) continue;
         if (!engine::Engine::inside(panel.position, panel.size, g_engine.mouse_x(), g_engine.mouse_y())) {
             continue;
         }
-        SpsValue hook = sps_context_get_global(g_context, panel.onHover.c_str());
+        SpsValue hook = resolve_callback(panel.onHover, panel.onHoverCallback);
         if (hook.type == SPS_FUNCTION) {
             SpsValue result;
             sps_call(g_context, hook, 0, nullptr, &result);
@@ -2971,8 +3039,8 @@ static void check_triggers() {
         if (!entity->active) continue;
         std::vector<engine::Trigger*> triggers = g_engine.overlapping(entity);
         for (engine::Trigger* trigger : triggers) {
-            if (trigger->onEnter.empty()) continue;
-            SpsValue hook = sps_context_get_global(g_context, trigger->onEnter.c_str());
+            if (trigger->onEnter.empty() && !trigger->onEnterCallback) continue;
+            SpsValue hook = resolve_callback(trigger->onEnter, trigger->onEnterCallback);
             if (hook.type != SPS_FUNCTION) continue;
             SpsValue value = sps_host_class_new_object(g_entity_class, entity);
             SpsValue result;
@@ -3323,7 +3391,8 @@ int main(int argc, char** argv) {
     sps_register_function(g_context, "wrap", native_wrap, NULL);
     sps_register_function(g_context, "sign", native_sign, NULL);
     sps_register_function(g_context, "repeat", native_repeat, NULL);
-    sps_register_function(g_context, "shuffle", native_shuffle, NULL);
+    // "shuffle" comes from the core stdlib now (the host cannot read lists
+    // through the public API, so a host-side version could only stub it)
     sps_register_function(g_context, "randomPoint", native_random_point, NULL);
 
     // the math of the quaternions and the matrices

@@ -164,6 +164,37 @@ print(counter());   // 11
 
 A function called `main` is called automatically at the end of the program.
 
+### Destructuring, comprehensions, named arguments, generators
+
+```sps
+var a, b = pair                    // unpack a list
+a, b = b, a                        // swap, the right side is evaluated first
+var [x, y] = position
+var {name, hp} = player            // by dictionary keys
+for i, v in enumerate(items) { }   // patterns work in loops too
+for key, value in scores { }       // a dict yields [key, value] pairs here
+
+var alive = [e for e in enemies if e.hp > 0]
+var byName = {e.name: e.pos for e in enemies}
+
+def spawn(kind, x = 0, y = 0, **opts) { print(kind, opts) }
+spawn("enemy", y = 7, flying = true)   // named arguments + **kwargs dict
+
+var double = x -> x * 2            // a short lambda
+
+def route(a, b) {                  // a generator: calling it returns an iterator
+    yield step(a, b);
+    yield step(b, a);
+}
+for s in route(p1, p2) { print(s); }
+print(next(route(p1, p2)))         // or step it manually with next()
+```
+
+Generators are eager: the body runs to completion at call time and every
+`yield` is collected into the returned iterator. Plain assignment and the new
+augmented forms (`&=`, `|=`, `^=`, `<<=`, `>>=`, `**=`, `++`, `--`) are
+supported as well.
+
 ### Anonymous functions, `map`, `filter`, `reduce`
 
 ```sps
@@ -241,6 +272,40 @@ The fields and the methods of the parent are inherited, the methods of the
 class override the ones of the parent, and the inheritance can be of any
 depth.
 
+### Operator overloads, properties and protocols
+
+A class or struct can define `def operator+(other)` (likewise `- * / % **`,
+comparisons and bitwise operators), plus the protocol methods `length()`
+(for `len()`), `get(i)`/`set(i, v)` (for indexing), `call(...)` (calling an
+instance), `contains(x)` (for `in`), `next()`/`iter()` (for `for`) and
+`toString()` (for `print`/`str`/f-strings). Getters and setters are declared
+with `def get name()` / `def set name(v)`:
+
+```sps
+struct Vec2 {
+    float x = 0
+    float y = 0
+    def init(x, y) { self.x = x; self.y = y; }
+    def operator+(o) { return Vec2(self.x + o.x, self.y + o.y); }
+    def operator*(k) { return Vec2(self.x * k, self.y * k); }
+    def operator==(o) { return self.x == o.x and self.y == o.y; }
+    def toString() { return f"({self.x}, {self.y})"; }
+}
+
+class Player {
+    var _hp = 50
+    def get hp() { return self._hp; }
+    def set hp(v) { self._hp = clamp(v, 0, 100); }   // validated on every write
+}
+
+var p = Vec2(1, 2) + Vec2(3, 4) * 2
+print(p)                       // (7, 10)
+```
+
+A method may construct instances of its own class. Without `operator==`, a
+`struct` compares by value and a `class` by identity. `!=` is derived from
+`==` when only `==` is defined.
+
 ### switch
 
 ```sps
@@ -273,6 +338,77 @@ try {
 ```
 
 The error interrupts the `try` block and is passed to `catch` as a string.
+
+`finally` runs on every path out of the block (normal completion, error,
+`return`, `break`, `continue`), `catch` may omit the variable, and `throw`
+raises a catchable error with any value (passed to `catch` as a string):
+
+```sps
+try {
+    throw "boom";
+} catch {
+    print("caught");
+} finally {
+    print("cleanup");
+}
+```
+
+### Slices, enums, optional chaining and nil coalescing
+
+```sps
+var text = "hello world";
+print(text[0:5]);            // slices work for lists and strings
+print(text[::-1]);           // negative indexes and steps, like Python
+
+enum State { Idle, Run, Jump = 10, Fall }
+print(State.Jump, State.Fall);   // 10 11
+
+var weapon = nil;
+print(weapon?.damage);       // nil: the whole chain short-circuits
+print(weapon?.damage ?? 0);  // 0
+```
+
+Enum members can carry a payload; a payload value is the list
+`["Member", args...]`, and `switch` patterns bind the identifier elements:
+
+```sps
+enum MobState { Idle, Chase(speed), Attack(target), Dead }
+
+var state = MobState.Chase(2.5)
+switch state {
+    case MobState.Idle: { ... }
+    case MobState.Chase(speed): { print(speed); }   // speed is bound here
+    default: { ... }
+}
+```
+
+### Sets and bytes
+
+`set([...])` is a hash set (the operators `|`, `&`, `-` are union,
+intersection and difference; methods `add`/`remove`/`has`/`contains`/
+`clear`/`copy`/`toList`). Dictionary keys may now also be floats (1 and 1.0
+are one key) and objects (by identity).
+`bytes(...)` is a binary-safe byte string: `readBytes`/`writeBytes`/
+`appendBytes`, indexing yields ints, `len`, slicing, `+` concatenation,
+`.toString()` and `.hex()`. `hexEncode`/`hexDecode` and
+`base64Encode`/`base64Decode` work on strings and bytes (decoders return
+bytes).
+
+### Default and variadic parameters
+
+```sps
+def greet(name = "world", punct = "!") { return "hello " + name + punct; }
+def sum_all(first, ...rest) { ... }   // rest is a list of the extra arguments
+```
+
+Default values must be scalar constants. In classes, `super.method(args)`
+calls the parent implementation with the same `self` (including
+`super.init(...)`), and `static def name(...)` declares a method that is
+called on the class without a `self`: `Vec.zero()`.
+
+Script-level helpers: `args` (the arguments after `--`), `exit(code)`,
+`getenv(name)` and `seed(n)` for reproducible `random()` sequences.
+Numeric literals accept `0b1010` and `_` separators (`1_000_000`).
 
 ### The Result - the errors without the exceptions
 
@@ -340,9 +476,11 @@ print(d.keys(), d.values(), d.items());
 
 | Type     | Methods                                                                                 |
 |----------|------------------------------------------------------------------------------------------|
-| `string` | `upper` `lower` `strip` `split` `replace` `find` `startswith` `endswith` `contains` `count` `isdigit` `isalpha` `isspace` `length` |
-| `list`   | `append` `pop` `insert` `remove` `index` `count` `contains` `reverse` `sort` `clear` `join` `length` |
-| `dict`   | `get` `has` `remove` `keys` `values` `items` `clear` `length` |
+| `string` | `upper` `lower` `strip` `lstrip` `rstrip` `title` `capitalize` `split` `splitlines` `replace` `find` `startswith` `endswith` `contains` `count` `isdigit` `isalpha` `isspace` `length` |
+| `list`   | `append` `extend` `pop` `insert` `remove` `index` `count` `contains` `reverse` `sort` (optional key function and `reverse` flag) `clear` `join` `copy` `length` |
+| `dict`   | `get` `has` `remove` `pop` `keys` `values` `items` `update` `setdefault` `copy` `clear` `length` |
+| `set`    | `add` `remove` `has` `contains` `clear` `copy` `union` `intersection` `difference` `toList` `length` |
+| `bytes`  | `toString`/`decode` `hex` `length` |
 
 ### Formatting: f-strings and `format()`
 
@@ -797,35 +935,45 @@ bin\spsc.exe examples\stress.sps --stats
 
 ## Build
 
-A GCC (MinGW / MSYS2) is needed. `build.bat` uses
-`C:\msys64\ucrt64\bin\gcc.exe`:
+CMake (3.15+) is the canonical, portable build. `build.bat` remains available
+as a thin wrapper that invokes CMake — nothing else changed.
 
-```bat
-set "CC=C:/msys64/ucrt64/bin/gcc.exe"
-set "CFLAGS=-std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-clobbered -static -Isrc -Iinclude"
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
 ```
 
-MSYS2 has `make` too (see the `Makefile`).
-
-Usage:
+Or on Windows with MSYS2/MinGW:
 
 ```bat
-build.bat              # release build
-build.bat debug        # debug build
+build.bat              # release build (calls CMake)
+build.bat debug        # debug build (calls CMake)
 ```
 
-The build produces:
+CMake produces:
 
-| File                     | What it is                                     |
-|--------------------------|------------------------------------------------|
-| `bin/spsc.exe`           | the compiler                                   |
-| `bin/spsvm.exe`          | the virtual machine (runs the `.spc`)          |
-| `bin/libsps.a`           | the static library for the host                |
-| `bin/spl_compat_test.exe`| the test of the two SPL implementations        |
-| `bin/compilator.exe`     | the standalone PE32+ compiler generator        |
-| `bin/compilator_vm.exe`  | the compiler+VM combined binary                |
+| File                          | Where                          | What it is                                     |
+|-------------------------------|--------------------------------|------------------------------------------------|
+| `build/bin/spsc.exe`          | build/bin/                     | the compiler                                   |
+| `build/bin/spsvm.exe`         | build/bin/                     | the virtual machine (runs the `.spc`)          |
+| `build/lib/libsps.a`          | build/lib/                     | the static library for the host                |
+| `build/bin/spl_compat_test.exe`| build/bin/                   | the test of the two SPL implementations        |
+| `build/bin/host_example.exe`  | build/bin/                     | the mini engine embedding demo                 |
+| `build/out/sdk/`              | build/out/sdk/                 | the SDK (headers, lib, example, assets)        |
 
-The SDK is staged in `out/sdk/` — copy it to any engine project.
+The old MSYS2 `make` path (`Makefile`) still works but is no longer the
+recommended build driver.
+
+The SDK is staged in `build/out/sdk/` — copy it to any engine project.
+
+---
+
+### Running the tests
+
+```bash
+tests\run_tests.bat        # all .sps snapshots + api_host + spl_compat
+```
+
 
 ---
 
@@ -911,6 +1059,17 @@ print(button("Play"))
 | `first(list)` / `last(list)` | the first and the last item |
 | `take(list, n)` / `skip(list, n)` | take or skip n items |
 | `indexOf(list, value)` | the index of the item, or -1 |
+| `enumerate(list)` | `[[index, item], ...]` pairs for `for i, v in ...` |
+| `any(list)` / `all(list)` | any/all truthy (an optional predicate function is accepted) |
+| `reversed(list)` | a reversed copy (`sorted(list, reverse)` likewise) |
+| `minBy(list, fn)` / `maxBy(list, fn)` | the extreme item by a key function |
+| `groupBy(list, fn)` / `countBy(list, fn)` | a dictionary of buckets / counts by key |
+| `loadJson(path)` / `saveJson(path, data, pretty)` | JSON files, like `spl_load`/`spl_save` |
+| `readLines(path)` | the lines of a text file |
+| `pathJoin(...)` / `pathDir` / `pathName` / `pathExt` | path parts |
+| `isDir(path)` / `cwd()` / `listFilesRecursive(dir)` | directories |
+| `hash(value)` | a stable 32-bit hash of strings, numbers and containers |
+| `base64Encode`/`base64Decode`, `hexEncode`/`hexDecode` | text and bytes encodings |
 
 ### The formats
 
@@ -1018,7 +1177,13 @@ printColored("cyan", "value =", 42)
 | `exp`, `exp2`, `log`, `log10`, `log2` | exponentials and logarithms |
 | `gcd`, `lcm`, `is_prime`, `factorial` | number theory |
 | `mean`, `median` | statistics |
-| `random`, `random_range` | random numbers |
+| `random()` / `random.float()`, `random.range(a, b)`, `random.choice(list)`, `random.shuffle(list)`, `random.seed(n)` | random numbers |
+| `clamp`, `lerp`, `invLerp`, `remap` | ranges and interpolation |
+| `moveTowards`, `smoothstep`, `pingPong` | motion helpers |
+| `wrap`, `repeat`, `sign`, `fract`, `min`/`max` (variadic too) | wrapping and signs |
+| `degToRad`, `radToDeg`, `angleLerp`, `moveTowardsAngle` | angles in degrees |
+| `randfRange`, `randChoice`, `shuffle`, `randomPoint` | float/pick/shuffle randomness |
+| `noise2(x, y)`, `fbm2(x, y, octaves)` | seeded value noise in [0, 1) for procedural content |
 | `pi`, `e`, `tau`, `inf`, `nan` | constants |
 
 ### Physics and geometry
@@ -1085,3 +1250,5 @@ bin\spsc.exe --repl
 ### AUTHORS
 
 Nitels31 (Spectra 3D)
+
+idi nahuy. Ce moy readme.
